@@ -12,7 +12,7 @@ Control one or more [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee
 
 ## Contents
 
-- [Installation](#installation)
+- [Install with HACS](#install-with-hacs) · [Manual installation](#manual-installation)
 - [Set up a room](#set-up-a-room) · [Change room settings](#change-room-settings)
 - [Thermostat card](#thermostat-card) · [Choosing Away or Auto](#choosing-away-or-auto) · [Calendar colors](#calendar-colors)
 - [Weekly heating schedule](#weekly-heating-schedule) · [Wednesday example](#wednesday-example)
@@ -32,6 +32,17 @@ Set up MQTT and Zigbee2MQTT, pair each E1 and check that Home Assistant has disc
 | **Sensor** (`select`) | Selects the `external` or `internal` temperature sensor |
 | **External temperature input** (`number`) | Receives the room temperature |
 | **Schedule** (`switch`) | Required for the Home Assistant room schedule. Keep the entity enabled and its switch **off** |
+
+### Install with HACS
+
+1. In Home Assistant, open **HACS → ⋮ → Custom repositories**.
+2. Enter `https://github.com/4hot/ha-aqara-e1`, choose **Integration** and select **Add**. The thermostat card is included.
+3. Find **Aqara E1** in HACS, select **Download**, confirm the version and restart Home Assistant.
+4. Open **Settings → Devices & services → Add integration → Aqara E1**. Select the thermostats, temperature sensors and optional window sensors for one room.
+
+HACS installs the integration under `/config/custom_components/aqara_e1/`. For future versions, use the update in HACS and restart Home Assistant. If you already have this room set up, keep the existing entry.
+
+### Manual installation
 
 1. Download `aqara-e1-0.5.7.zip` from **Releases**. To build it yourself, run `python3 scripts/build.py` from the project root. The build extracts the Home Assistant icons from `assets` and writes the ZIP to `dist/`.
 2. Extract the ZIP into your Home Assistant configuration directory. Check that the manifest is at `/config/custom_components/aqara_e1/manifest.json` if your configuration directory is `/config/`.

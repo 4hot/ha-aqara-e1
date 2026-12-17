@@ -22,12 +22,18 @@ Control all the [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqt
 | Different hours each day | Schedules only the intervals you choose. Outside them, each E1 returns to its last manual setting. |
 | Dashboard | Finds related entities when you select a thermostat. The card controls presets, child lock, valve detection and the room schedule. |
 
-### Get started
+### Install with HACS
 
-1. Pair the E1 with Zigbee2MQTT and enable MQTT discovery in Home Assistant. Each E1 needs its **Climate**, **Sensor** and **External temperature input** entities.
-2. Extract **`aqara-e1-0.5.7.zip`** from Releases into `/config/` and restart Home Assistant. The file `/config/custom_components/aqara_e1/manifest.json` should exist. To build the ZIP locally, run `python3 scripts/build.py`.
-3. Open **Settings → Devices & services → Add integration → Aqara E1**. Choose all the valves in one room, then the temperature and window sensors. Disable any older automations that send the same commands.
-4. Add **Aqara E1 Thermostat** to your dashboard. The card registers automatically. The interface supports English, Russian and Ukrainian.
+Pair each E1 with Zigbee2MQTT and enable MQTT discovery. Each thermostat needs its **Climate**, **Sensor** and **External temperature input** entities.
+
+1. In Home Assistant, open **HACS → ⋮ → Custom repositories**.
+2. Enter `https://github.com/4hot/ha-aqara-e1`, choose **Integration** and select **Add**. The thermostat card is included.
+3. Find **Aqara E1** in HACS, select **Download**, confirm the version and restart Home Assistant.
+4. Open **Settings → Devices & services → Add integration → Aqara E1**. Select the thermostats, temperature sensors and optional window sensors for one room.
+
+Disable older automations that send the same commands. Add **Aqara E1 Thermostat** to your dashboard. The card registers automatically. The interface supports English, Russian and Ukrainian.
+
+**Manual installation.** Extract [`aqara-e1-0.5.7.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.7/aqara-e1-0.5.7.zip) into `/config/` and restart Home Assistant. Check for `/config/custom_components/aqara_e1/manifest.json`, then follow step 4.
 
 **Weekly schedule.** Leave the E1's built-in **Schedule** switch available and **off**. Select **Heat** and **Manual**. In the example below, Wednesday has two intervals, 10:00–14:00 at 21 °C and 18:00–20:00 at 23 °C. Turning a dial overrides the current interval.
 
@@ -60,12 +66,18 @@ Opening a window needs no confirmation. The red window and purple calendar show 
 | Разные планы на каждый день | Поддерживает заданную температуру только в выбранные часы. В остальное время каждая E1 возвращается к своей ручной настройке. |
 | Панель управления | Карточка сама находит связанные сущности. На ней можно менять режим, управлять блокировкой, проверкой клапана и графиком комнаты. |
 
-### Быстрый старт
+### Установка через HACS
 
-1. Подключите E1 к Zigbee2MQTT и включите обнаружение MQTT в Home Assistant. На каждой E1 нужны сущности **Climate**, **Sensor** и **External temperature input**.
-2. Распакуйте **`aqara-e1-0.5.7.zip`** из раздела Releases в `/config/` и перезапустите Home Assistant. Проверьте путь `/config/custom_components/aqara_e1/manifest.json`. Для самостоятельной сборки выполните `python3 scripts/build.py`.
-3. Откройте **Настройки → Устройства и службы → Добавить интеграцию → Aqara E1**. Выберите все батареи одной комнаты, затем датчики температуры и окон. Отключите старые автоматизации, которые отправляют те же команды.
-4. Добавьте на панель карточку **Aqara E1 Thermostat**. Она регистрируется автоматически. Интерфейс поддерживает русский, украинский и английский языки.
+Подключите E1 к Zigbee2MQTT и включите обнаружение MQTT в Home Assistant. На каждой E1 нужны сущности **Climate**, **Sensor** и **External temperature input**.
+
+1. В Home Assistant откройте **HACS → ⋮ → Пользовательские репозитории** (Custom repositories).
+2. Вставьте `https://github.com/4hot/ha-aqara-e1`, выберите тип **Интеграция** (Integration) и нажмите **Добавить**. Карточка термостата уже входит в комплект.
+3. Найдите **Aqara E1** в HACS, нажмите **Скачать**, подтвердите версию и перезапустите Home Assistant.
+4. Откройте **Настройки → Устройства и службы → Добавить интеграцию → Aqara E1**. Выберите термостаты, датчики температуры и при необходимости датчики окон одной комнаты.
+
+Отключите старые автоматизации, которые отправляют те же команды. Добавьте на панель карточку **Aqara E1 Thermostat**. Она регистрируется автоматически. Интерфейс поддерживает русский, украинский и английский языки.
+
+**Ручная установка.** Распакуйте [`aqara-e1-0.5.7.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.7/aqara-e1-0.5.7.zip) в `/config/` и перезапустите Home Assistant. Проверьте путь `/config/custom_components/aqara_e1/manifest.json`, затем выполните шаг 4.
 
 **Недельный график.** Оставьте сущность встроенного переключателя **Schedule** доступной, а сам переключатель — **выключенным**. Включите обогрев и выберите «Вручную». В примере на среду с 10:00 до 14:00 задано 21 °C, с 18:00 до 20:00 — 23 °C. Поворот ручки меняет температуру до следующего интервала.
 
