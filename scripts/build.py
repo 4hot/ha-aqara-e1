@@ -64,7 +64,8 @@ def build_brand() -> None:
 def component_files() -> dict[str, bytes]:
     """Include the complete component and only the four generated brand images."""
     build_brand()
-    files = {}
+    # Keep the MIT notice with both ZIP and Marketplace installations.
+    files = {"custom_components/aqara_e1/LICENSE": (ROOT / "LICENSE").read_bytes()}
     for glob in (
         "*.py",
         "*.json",

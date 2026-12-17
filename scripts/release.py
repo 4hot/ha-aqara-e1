@@ -15,7 +15,9 @@ COMPONENT = "custom_components/aqara_e1"
 # Only public project files. Never copy a checkout, CI settings or local caches wholesale.
 ROOT_FILES = (
     ".github/workflows/check.yml",
+    ".github/workflows/validate.yml",
     ".gitignore",
+    "LICENSE",
     "README.md",
     "RELEASING.md",
     "hacs.json",

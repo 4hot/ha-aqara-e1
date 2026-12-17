@@ -2,7 +2,7 @@
 
 # Aqara E1 for Home Assistant
 
-**User guide · Version 0.5.7**
+**User guide · Version 0.5.8** · [MIT license](../LICENSE)
 
 Control one or more [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqtt.io/devices/SRTS-A01.html) devices through Zigbee2MQTT. Create one integration entry per room. Its thermostats share temperature sensors, window contacts and a weekly heating schedule. You can also link their target temperatures, heating modes or both. The setup wizard handles this without YAML or separate automations.
 
@@ -12,7 +12,7 @@ Control one or more [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee
 
 ## Contents
 
-- [Install with HACS](#install-with-hacs) · [Manual installation](#manual-installation)
+- [Marketplace](#install-with-marketplace) · [HACS](#install-with-hacs) · [Manual installation](#manual-installation)
 - [Set up a room](#set-up-a-room) · [Change room settings](#change-room-settings)
 - [Thermostat card](#thermostat-card) · [Choosing Away or Auto](#choosing-away-or-auto) · [Calendar colors](#calendar-colors)
 - [Weekly heating schedule](#weekly-heating-schedule) · [Wednesday example](#wednesday-example)
@@ -33,25 +33,38 @@ Set up MQTT and Zigbee2MQTT, pair each E1 and check that Home Assistant has disc
 | **External temperature input** (`number`) | Receives the room temperature |
 | **Schedule** (`switch`) | Required for the Home Assistant room schedule. Keep the entity enabled and its switch **off** |
 
+Choose one installation method. The integration includes the dashboard card and schedule editor. If you already have this room set up, keep the existing entry and follow [Upgrades](#upgrades).
+
+### Install with Marketplace
+
+Home Assistant 2026.11 and later include [Marketplace](https://www.home-assistant.io/integrations/marketplace/#custom-repositories). You can add the project's GitHub repository directly.
+
+1. As an administrator, open **Settings → Marketplace** and review the first-use warning.
+2. Select **Add from link** in the upper-right corner. Adding a custom repository requires a GitHub connection. If prompted, select **Connect GitHub** and follow the instructions.
+3. Under **GitHub link**, enter `https://github.com/4hot/ha-aqara-e1` and select **Add**. If Marketplace asks for a **Type**, choose **Integration** and select **Add** again.
+4. Open **Aqara E1**, select **Install**, check the version and select **Install** again. Restart Home Assistant if prompted.
+5. If the setup wizard opens, [set up the room](#set-up-a-room). You can also start the wizard later from **Settings → Devices & services**.
+
+If you upgraded Home Assistant from a version that used HACS, Marketplace migrates the existing HACS installation automatically. Check the installed repositories before adding the project again.
+
 ### Install with HACS
 
-1. In Home Assistant, open **HACS → ⋮ → Custom repositories**.
-2. Enter `https://github.com/4hot/ha-aqara-e1`, choose **Integration** and select **Add**. The thermostat card is included.
-3. Find **Aqara E1** in HACS, select **Download**, confirm the version and restart Home Assistant.
-4. Open **Settings → Devices & services → Add integration → Aqara E1**. Select the thermostats, temperature sensors and optional window sensors for one room.
+On Home Assistant versions before 2026.11, use HACS with a custom repository.
 
-HACS installs the integration under `/config/custom_components/aqara_e1/`. For future versions, use the update in HACS and restart Home Assistant. If you already have this room set up, keep the existing entry.
+1. Open **HACS → ⋮ → Custom repositories**.
+2. Enter `https://github.com/4hot/ha-aqara-e1`, choose **Integration** and select **Add**.
+3. Find **Aqara E1** in HACS, select **Download**, confirm the version and restart Home Assistant.
+4. [Set up a room](#set-up-a-room).
 
 ### Manual installation
 
-1. Download `aqara-e1-0.5.7.zip` from **Releases**. To build it yourself, run `python3 scripts/build.py` from the project root. The build extracts the Home Assistant icons from `assets` and writes the ZIP to `dist/`.
+1. Download [`aqara-e1-0.5.8.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.8/aqara-e1-0.5.8.zip) from **Releases**. To build it yourself, run `python3 scripts/build.py` from the project root. The build extracts the Home Assistant icons from `assets` and writes the ZIP to `dist/`.
 2. Extract the ZIP into your Home Assistant configuration directory. Check that the manifest is at `/config/custom_components/aqara_e1/manifest.json` if your configuration directory is `/config/`.
-3. Restart Home Assistant.
-4. Close the windows and let any existing ventilation cycle finish. Disable old automations that send temperature readings to these thermostats or control them when windows open. If one automation manages several radiators, move the whole group together.
-
-Already using the integration? See [Upgrades](#upgrades).
+3. Restart Home Assistant and [set up a room](#set-up-a-room).
 
 ## Set up a room
+
+Close the windows and let any existing ventilation cycle finish. Disable old automations that send temperature readings to these thermostats or control them when windows open. If one automation manages several radiators, move the whole group together.
 
 Go to **Settings → Devices & services → Add integration → Aqara E1**. The wizard uses the language of your Home Assistant profile. English, Russian and Ukrainian are available.
 
@@ -256,7 +269,13 @@ Restoration may overwrite manual changes made during a ventilation cycle. Wait f
 
 ## Upgrades
 
-To upgrade from **0.1.0–0.5.6**, extract `aqara-e1-0.5.7.zip` into the Home Assistant configuration directory, replacing the integration files. Check that `custom_components/aqara_e1/` contains `away.py`, `switch.py`, `frontend/card.js`, `frontend/editor.js` and all three language files under `translations/`. Restart Home Assistant and refresh the dashboard with **Ctrl+F5**.
+To upgrade from **0.1.0–0.5.7**, use the method that manages your current installation.
+
+- **Marketplace**. Open **Settings → Updates** and install the Aqara E1 update.
+- **HACS**. On earlier Home Assistant versions, install the update in HACS.
+- **Manual**. Extract [`aqara-e1-0.5.8.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.8/aqara-e1-0.5.8.zip) into your Home Assistant configuration directory, replacing the integration files.
+
+Check that `custom_components/aqara_e1/` contains `away.py`, `switch.py`, `frontend/card.js`, `frontend/editor.js` and all three language files under `translations/`. Restart Home Assistant and refresh the dashboard with **Ctrl+F5**.
 
 Existing room entries, sensors, synchronization settings, schedules and intervals are preserved.
 

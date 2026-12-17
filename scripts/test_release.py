@@ -4,8 +4,8 @@ import os
 import unittest
 from unittest.mock import patch
 
-from build import release_version
-from release import verify_docs
+from build import ROOT, component_files, release_version
+from release import public_files, verify_docs
 
 
 class ReleaseTests(unittest.TestCase):
@@ -14,6 +14,17 @@ class ReleaseTests(unittest.TestCase):
 
     def test_release_notes_and_download_names(self):
         self.assertEqual(verify_docs(self.version).stem, f"v{self.version}")
+
+    def test_public_export_keeps_license_and_github_validation(self):
+        component = component_files()
+        self.assertEqual(
+            component["custom_components/aqara_e1/LICENSE"],
+            (ROOT / "LICENSE").read_bytes(),
+        )
+        files = public_files(component)
+        for path in ("LICENSE", ".github/workflows/validate.yml"):
+            self.assertEqual(files[path], (ROOT / path).read_bytes())
+        self.assertNotIn(".gitlab-ci.yml", files)
 
     def test_host_tags_share_one_version(self):
         tag = f"v{self.version}"
