@@ -1,0 +1,171 @@
+"""Administrative single-room schedule editor for Home Assistant."""
+
+import asyncio
+from hashlib import sha256
+from pathlib import Path
+from weakref import WeakValueDictionary
+
+import probatio
+from homeassistant.components import panel_custom, websocket_api
+from homeassistant.components.http import StaticPathConfig
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.json import json_bytes
+from homeassistant.loader import async_get_integration
+from homeassistant.setup import async_when_setup
+from homeassistant.util.hass_dict import HassKey
+
+from .card_resource import async_register_card
+from .const import CONF_SCHEDULE, DOMAIN, PANEL_PATH
+from .schedule import empty_schedule, validate_schedule
+
+_EDITOR_URL = f"/{DOMAIN}_static/editor.js"
+_SAVE_LOCKS: HassKey[WeakValueDictionary[str, asyncio.Lock]] = HassKey(
+    f"{DOMAIN}.schedule_locks"
+)
+
+
+async def async_setup_panel(hass: HomeAssistant) -> None:
+    """Register once per integration, even if several rooms are configured."""
+    if _SAVE_LOCKS in hass.data:
+        return
+    hass.data[_SAVE_LOCKS] = WeakValueDictionary()
+    websocket_api.async_register_command(hass, _get)
+    websocket_api.async_register_command(hass, _save)
+    # Headless installations still run the schedule and can use the API.
+    async_when_setup(hass, "frontend", _register_editor)
+
+
+async def _register_editor(hass: HomeAssistant, component: str) -> None:
+    """Serve the editor and its icon. All room data requires authenticated WS."""
+    version = (await async_get_integration(hass, DOMAIN)).version
+    await async_register_card(hass, version)
+    root = Path(__file__).parent
+    # A plain browser <img> cannot add the authorization header needed by
+    # /api/brands. Expose only the public PNG shipped with the editor.
+    await hass.http.async_register_static_paths(
+        [
+            StaticPathConfig(
+                _EDITOR_URL, str(root / "frontend/editor.js"), cache_headers=False
+            ),
+            StaticPathConfig(
+                f"/{DOMAIN}_static/icon.png",
+                str(root / "brand/icon.png"),
+                cache_headers=False,
+            ),
+        ]
+    )
+    await panel_custom.async_register_panel(
+        hass,
+        frontend_url_path=PANEL_PATH,
+        webcomponent_name=PANEL_PATH,
+        module_url=f"{_EDITOR_URL}?v={version}",
+        require_admin=True,
+    )
+
+
+def _version(entry: ConfigEntry) -> str:
+    """Cover group membership and all options, even for same-timestamp writes."""
+    return sha256(json_bytes(entry.as_dict())).hexdigest()
+
+
+def _loaded_entry(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
+) -> ConfigEntry | None:
+    entry = hass.config_entries.async_get_entry(msg["entry_id"])
+    if not entry or entry.domain != DOMAIN:
+        connection.send_error(msg["id"], "not_found", "Room not found")
+        return None
+    if entry.state is not ConfigEntryState.LOADED:
+        connection.send_error(msg["id"], "unavailable", "Room is not loaded")
+        return None
+    return entry
+
+
+def _payload(entry: ConfigEntry) -> dict:
+    room = entry.runtime_data
+    return {
+        "entry_id": entry.entry_id,
+        "title": entry.title,
+        "version": _version(entry),
+        "schedule": entry.options.get(CONF_SCHEDULE, empty_schedule()),
+        "members": room.schedule_members(),
+        "can_enable": room.can_enable_schedule(),
+        "mqtt_connected": room.connected,
+    }
+
+
+@websocket_api.websocket_command(
+    {"type": f"{DOMAIN}/schedule/get", probatio.Required("entry_id"): str}
+)
+@websocket_api.require_admin
+@callback
+def _get(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
+) -> None:
+    """Return settings for the requested E1 group only."""
+    if entry := _loaded_entry(hass, connection, msg):
+        connection.send_result(msg["id"], _payload(entry))
+
+
+@websocket_api.websocket_command(
+    {
+        "type": f"{DOMAIN}/schedule/save",
+        probatio.Required("entry_id"): str,
+        probatio.Required("version"): str,
+        probatio.Required("schedule"): object,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def _save(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
+) -> None:
+    """Check editor revision before device commands and again before committing."""
+    lock = hass.data[_SAVE_LOCKS].setdefault(msg["entry_id"], asyncio.Lock())
+    async with lock:
+        if not (entry := _loaded_entry(hass, connection, msg)):
+            return
+        if _version(entry) != msg["version"]:
+            connection.send_error(msg["id"], "conflict", "Room settings have changed")
+            return
+        try:
+            schedule = validate_schedule(msg["schedule"])
+        except ValueError:
+            connection.send_error(msg["id"], "invalid_schedule", "Invalid schedule")
+            return
+
+        # Disabling the plan must remain possible when a valve is offline.
+        if schedule["enabled"]:
+            room = entry.runtime_data
+            try:
+                if not room.can_enable_schedule():
+                    connection.send_error(
+                        msg["id"], "unavailable", "Check MQTT switches"
+                    )
+                    return
+                if not await room.async_disable_native():
+                    connection.send_error(
+                        msg["id"], "native_active", "Built-in schedule still active"
+                    )
+                    return
+            except (HomeAssistantError, TimeoutError):
+                connection.send_error(
+                    msg["id"], "unavailable", "Thermostat unavailable"
+                )
+                return
+
+            if (
+                hass.config_entries.async_get_entry(entry.entry_id) is not entry
+                or entry.state is not ConfigEntryState.LOADED
+                or entry.runtime_data is not room
+                or _version(entry) != msg["version"]
+            ):
+                connection.send_error(msg["id"], "conflict", "Room changed during save")
+                return
+
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, CONF_SCHEDULE: schedule}
+        )
+        connection.send_result(msg["id"], _payload(entry))

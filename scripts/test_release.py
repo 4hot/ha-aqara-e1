@@ -1,0 +1,38 @@
+"""Prevent drift between release tags, installation files and notes on both hosts."""
+
+import os
+import unittest
+from unittest.mock import patch
+
+from build import release_version
+from release import verify_docs
+
+
+class ReleaseTests(unittest.TestCase):
+    def setUp(self):
+        self.version = release_version()
+
+    def test_release_notes_and_download_names(self):
+        self.assertEqual(verify_docs(self.version).stem, f"v{self.version}")
+
+    def test_host_tags_share_one_version(self):
+        tag = f"v{self.version}"
+        with patch.dict(
+            os.environ,
+            {"CI_COMMIT_TAG": tag, "GITHUB_REF": f"refs/tags/{tag}"},
+            clear=True,
+        ):
+            self.assertEqual(release_version(), self.version)
+
+    def test_both_hosts_reject_mismatches(self):
+        for env in (
+            {"CI_COMMIT_TAG": f"v{self.version}-wrong"},
+            {"GITHUB_REF": f"refs/tags/v{self.version}-wrong"},
+            {"GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": self.version},
+        ):
+            with (
+                self.subTest(env=env),
+                patch.dict(os.environ, env, clear=True),
+                self.assertRaisesRegex(ValueError, "must match manifest"),
+            ):
+                release_version()

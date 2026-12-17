@@ -1,0 +1,177 @@
+{
+  "title": "Aqara E1",
+  "config": {
+    "step": {
+      "user": {
+        "title": "1/4 · Select thermostats",
+        "description": "Choose one or more Aqara E1 thermostats from Zigbee2MQTT. The first is the primary thermostat. You can add or remove other thermostats later. Turn off any old automations that send temperature readings or control heating when windows open.",
+        "data": {
+          "climate": "Aqara E1 thermostats",
+          "sync_temperature": "Sync target temperature",
+          "sync_mode": "Sync heating mode and preset"
+        },
+        "data_description": {
+          "sync_temperature": "Change the target with any E1’s dial or in Home Assistant and the other thermostats in the room follow.",
+          "sync_mode": "All thermostats follow changes to heating (on/off) and presets (Manual, Auto, Away) reported by any E1."
+        }
+      },
+      "temperature": {
+        "title": "2/4 · Temperature",
+        "description": "With multiple sensors, each thermostat receives the average of all available readings via MQTT.",
+        "data": {
+          "temperature_sensors": "Room temperature sensors",
+          "fallback_delay": "Delay before switching to the internal sensor in minutes"
+        },
+        "data_description": {
+          "fallback_delay": "If all external readings become invalid, each thermostat switches to its internal sensor after this delay. External mode resumes as soon as one valid reading returns."
+        }
+      },
+      "ventilation": {
+        "title": "3/4 · Ventilation",
+        "description": "The action starts when at least one window stays open for the selected time. The return delay starts when all windows are closed.",
+        "data": {
+          "windows": "Window sensors",
+          "action": "Action when a window stays open",
+          "open_delay": "Opening delay in minutes",
+          "close_delay": "Delay after all windows close in minutes"
+        },
+        "data_description": {
+          "windows": "Select up to five sensors that report on when open. Leave empty to disable window control.",
+          "open_delay": "The action runs when at least one window stays open for this long.",
+          "close_delay": "Reopening a window restarts this delay after all windows close again. Each thermostat returns to its previous mode and uses the active schedule or its previous temperature."
+        },
+        "submit": "Save room"
+      }
+    },
+    "abort": {
+      "already_configured": "A selected thermostat already belongs to a room. Remove it from this selection or edit its existing room.",
+      "no_thermostats": "No Aqara E1 thermostats found. Pair the device with Zigbee2MQTT and enable its MQTT climate entity.",
+      "missing_controls": "Enable the climate, Sensor (select) and External temperature input (number) entities for each selected MQTT thermostat."
+    },
+    "error": {
+      "missing_controls": "Enable the climate, Sensor (select) and External temperature input (number) entities for each selected MQTT thermostat.",
+      "invalid_temperature": "Select at least one temperature sensor.",
+      "invalid_windows": "Select up to five available window sensors.",
+      "duplicate": "Select each sensor and thermostat only once.",
+      "whole_minutes": "Enter a whole number of minutes.",
+      "already_configured": "A selected thermostat already belongs to a room. Remove it from this selection or edit its existing room.",
+      "select_thermostat": "Select at least one thermostat."
+    },
+    "create_entry": {
+      "schedule": "**4/4 · Heating schedule**\n\n[Open the weekly schedule editor]({url})\n\nRoom saved. To keep the room schedule off, finish setup here. You can enable it later in the room settings."
+    }
+  },
+  "selector": {
+    "action": {
+      "options": {
+        "away": "Set Away preset",
+        "off": "Turn off heating"
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "sections": {
+        "title": "Room settings",
+        "menu_options": {
+          "thermostats": "Select thermostats",
+          "temperature": "Temperature",
+          "ventilation": "Ventilation",
+          "schedule": "Heating schedule"
+        }
+      },
+      "thermostats": {
+        "title": "Select thermostats",
+        "description": "The primary thermostat is `{primary}`. Select the other thermostats in this room. Synchronization starts with the next change and pauses during ventilation.",
+        "data": {
+          "extra_thermostats": "Additional thermostats",
+          "sync_temperature": "Sync target temperature",
+          "sync_mode": "Sync heating mode and preset"
+        },
+        "data_description": {
+          "sync_temperature": "Change the target with any E1’s dial or in Home Assistant and the other thermostats in the room follow.",
+          "sync_mode": "All thermostats follow changes to heating (on/off) and presets (Manual, Auto, Away) reported by any E1."
+        }
+      },
+      "temperature": {
+        "title": "Temperature",
+        "description": "With multiple sensors, each thermostat receives the average of all available readings via MQTT.",
+        "data": {
+          "temperature_sensors": "Room temperature sensors",
+          "fallback_delay": "Delay before switching to the internal sensor in minutes"
+        },
+        "data_description": {
+          "fallback_delay": "If all external readings become invalid, each thermostat switches to its internal sensor after this delay. External mode resumes as soon as one valid reading returns."
+        }
+      },
+      "ventilation": {
+        "title": "Ventilation",
+        "description": "The action starts when at least one window stays open for the selected time. The return delay starts when all windows are closed.",
+        "data": {
+          "windows": "Window sensors",
+          "action": "Action when a window stays open",
+          "open_delay": "Opening delay in minutes",
+          "close_delay": "Delay after all windows close in minutes"
+        },
+        "data_description": {
+          "windows": "Select up to five sensors that report on when open. Leave empty to disable window control.",
+          "open_delay": "The action runs when at least one window stays open for this long.",
+          "close_delay": "Reopening a window restarts this delay after all windows close again. Each thermostat returns to its previous mode and uses the active schedule or its previous temperature."
+        }
+      },
+      "schedule": {
+        "title": "Heating schedule",
+        "description": "[Open the weekly schedule editor]({url})\n\nSet the times and temperatures for each day, then save them in the editor. Outside scheduled intervals, each thermostat uses its last manual setting.",
+        "submit": "Done"
+      }
+    },
+    "error": {
+      "missing_controls": "Enable the climate, Sensor (select) and External temperature input (number) entities for each selected MQTT thermostat.",
+      "invalid_temperature": "Select at least one temperature sensor.",
+      "invalid_windows": "Select up to five available window sensors.",
+      "duplicate": "Select each sensor and thermostat only once.",
+      "whole_minutes": "Enter a whole number of minutes.",
+      "already_configured": "A selected thermostat already belongs to a room. Remove it from this selection or edit its existing room.",
+      "active_ventilation": "Wait until the thermostat restores its heating settings after airing before removing it from this room.",
+      "active_schedule": "Wait for the thermostat to return to its manual temperature before removing it from this room.",
+      "native_schedule": "This thermostat's built-in schedule is on or unavailable. Turn off the room schedule in the editor before adding the thermostat."
+    },
+    "abort": {
+      "settings_changed": "This section changed while you were editing it. Reopen the room settings to see the latest values."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "mean": {
+        "name": "External temperature"
+      },
+      "ventilation": {
+        "name": "Ventilation",
+        "state": {
+          "idle": "Windows closed",
+          "disabled": "Disabled",
+          "unknown_contacts": "Missing window state",
+          "waiting_open": "Waiting after opening",
+          "unchanged": "No action needed",
+          "paused": "Airing",
+          "waiting_close": "Waiting after closing",
+          "restoring": "Restoring settings",
+          "unconfirmed": "Check thermostat"
+        }
+      }
+    },
+    "switch": {
+      "schedule": {
+        "name": "Heating schedule · {room}"
+      }
+    }
+  },
+  "exceptions": {
+    "empty_schedule": {
+      "message": "Add at least one interval in the heating schedule editor first."
+    },
+    "native_schedule": {
+      "message": "Check the MQTT connection. Each E1's built-in Schedule must be available and off. Save the schedule in the editor to turn off the built-in program."
+    }
+  }
+}

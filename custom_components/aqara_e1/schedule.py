@@ -1,0 +1,325 @@
+"""Weekly room plan and per-valve manual settings, independent of the E1 program."""
+
+import asyncio
+import logging
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta
+from math import isfinite
+
+from homeassistant.const import UnitOfTemperature
+from homeassistant.core import HomeAssistant, State, callback
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
+from homeassistant.util.unit_conversion import TemperatureConverter
+
+from .const import DOMAIN
+from .discovery import mqtt_sibling
+
+_LOGGER = logging.getLogger(__name__)
+_C = UnitOfTemperature.CELSIUS
+_CONFIRM_SECONDS = 12
+
+
+def empty_schedule() -> dict:
+    """Do not enable heating or install sample intervals on upgrade."""
+    return {"enabled": False, "week": [[] for _ in range(7)]}
+
+
+def validate_schedule(raw: object) -> dict:
+    """Validate the entire Monday-first plan before touching devices or storage."""
+    if (
+        not isinstance(raw, dict)
+        or raw.keys() != {"enabled", "week"}
+        or not isinstance(raw["enabled"], bool)
+        or not isinstance(week := raw["week"], list)
+        or len(week) != 7
+        or (raw["enabled"] and not any(week))
+    ):
+        raise ValueError("Invalid weekly schedule")
+    for day in week:
+        if not isinstance(day, list) or len(day) > 96:
+            raise ValueError("Invalid day")
+        previous_end = 0
+        for row in day:
+            if not isinstance(row, list) or len(row) != 3:
+                raise ValueError("Invalid interval")
+            start, end, target = row
+            if (
+                type(start) is not int
+                or type(end) is not int
+                or not previous_end <= start < end <= 1440
+                or start % 15
+                or end % 15
+                or type(target) not in (int, float)
+                or not 5 <= target <= 30
+                or target % 0.5
+            ):
+                raise ValueError("Invalid time range or temperature")
+            previous_end = end
+    return raw
+
+
+def current_interval(plan: dict, now: datetime) -> tuple[str, float] | None:
+    """Evaluate local wall time, including on startup and after a missed boundary."""
+    if not plan["enabled"]:
+        return None
+    local = dt_util.as_local(now)
+    minute = local.hour * 60 + local.minute
+    for start, end, target in plan["week"][local.weekday()]:
+        if start <= minute < end:
+            return f"{local.date()}-{start}-{end}-{target:g}", target
+    return None
+
+
+def next_boundary(now: datetime) -> datetime:
+    """Next local quarter hour. Re-evaluation from UTC also handles DST changes."""
+    local = dt_util.as_local(now)
+    return now.replace(second=0, microsecond=0) + timedelta(
+        minutes=15 - local.minute % 15
+    )
+
+
+def native_switch(hass: HomeAssistant, climate: str) -> str | None:
+    """Resolve the matching Zigbee2MQTT switch without guessing its entity ID."""
+    registry = er.async_get(hass)
+    return mqtt_sibling(
+        registry, registry.async_get(climate), "switch", "switch_schedule"
+    )
+
+
+def native_state(hass: HomeAssistant, climate: str) -> bool | None:
+    """None means we cannot confirm who controls this radiator."""
+    entity_id = native_switch(hass, climate)
+    state = hass.states.get(entity_id) if entity_id else None
+    if not state or state.attributes.get("restored"):
+        return None
+    return {"on": True, "off": False}.get(state.state)
+
+
+async def async_disable_programs(hass: HomeAssistant, climates: list[str]) -> bool:
+    """Only invoked by an explicit editor save. Never overwrite schedule_settings."""
+    switches = []
+    for climate in climates:
+        active = native_state(hass, climate)
+        if active is None:
+            return False
+        if active:
+            switches.append(native_switch(hass, climate))
+    if not switches:
+        return True
+
+    confirmed = asyncio.Event()
+
+    @callback
+    def check(event=None):
+        if all(native_state(hass, name) is False for name in climates):
+            confirmed.set()
+
+    unsub = async_track_state_change_event(hass, switches, check)
+    try:
+        async with asyncio.timeout(_CONFIRM_SECONDS):
+            await hass.services.async_call(
+                "switch", "turn_off", target={"entity_id": switches}, blocking=True
+            )
+            check()
+            await confirmed.wait()
+        return all(native_state(hass, name) is False for name in climates)
+    except TimeoutError:
+        return False
+    finally:
+        unsub()
+
+
+def schedule_store(hass: HomeAssistant, key: str) -> Store:
+    return Store(hass, 1, f"{DOMAIN}.schedule.{key}", atomic_writes=True)
+
+
+@dataclass(frozen=True)
+class TemporaryTarget:
+    """Persist the original setpoint before any temporary change."""
+
+    manual: float
+    period: str
+    overridden: bool = False
+
+
+def manual_target(state: State | None) -> float | None:
+    """Respect off, away, auto, unavailable or restored states."""
+    if (
+        not state
+        or state.state != "heat"
+        or state.attributes.get("restored")
+        or state.attributes.get("preset_mode") != "manual"
+    ):
+        return None
+    value = state.attributes.get("temperature")
+    if type(value) not in (int, float) or not isfinite(value):
+        return None
+    return value
+
+
+class ValveSchedule:
+    """A schedule never changes the operating mode or starts a stopped E1."""
+
+    def __init__(self, hass: HomeAssistant, climate: str, key: str, plan: dict) -> None:
+        self.hass = hass
+        self.climate = climate
+        self.plan = plan
+        self._store = schedule_store(hass, key)
+        self._record: TemporaryTarget | None = None
+        self._persisted: TemporaryTarget | None = None
+        self._expected: dict[float, datetime] = {}
+        self._last_request: float | None = None
+        self._retry: datetime | None = None
+
+    @property
+    def active(self) -> bool:
+        return self._record is not None
+
+    def phase(self, now: datetime, *, connected: bool, paused: bool) -> str:
+        """Report what controls this valve, independently of other room members."""
+        if not self.plan["enabled"]:
+            return "disabled"
+        state = self.hass.states.get(self.climate)
+        if (
+            not connected
+            or not state
+            or state.state in ("unknown", "unavailable")
+            or state.attributes.get("restored")
+            or native_state(self.hass, self.climate) is not False
+        ):
+            return "unavailable"
+        if paused or manual_target(state) is None:
+            return "paused"
+        if not (slot := current_interval(self.plan, now)):
+            return "manual"
+        if self._record and self._record.period == slot[0] and self._record.overridden:
+            return "overridden"
+        return "active"
+
+    async def async_load(self) -> None:
+        if data := await self._store.async_load():
+            self._record = self._persisted = TemporaryTarget(**data)
+
+    async def _save(self) -> None:
+        current = self._record
+        if current == self._persisted:
+            return
+        if current:
+            await self._store.async_save(asdict(current))
+        else:
+            await self._store.async_remove()
+        self._persisted = current
+
+    def manual_celsius(self, fallback: float | None = None) -> float | None:
+        """Expose a preview only. The editor cannot write a manual baseline."""
+        value = self._record.manual if self._record else fallback
+        if value is None:
+            value = manual_target(self.hass.states.get(self.climate))
+        if value is None:
+            return None
+        unit = self.hass.config.units.temperature_unit
+        return round(TemperatureConverter.converter_factory(unit, _C)(value), 1)
+
+    def expects(self, value: object) -> bool:
+        """An explicit 5 °C schedule request is not an Away transition."""
+        return value in self._expected and self._expected[value] > dt_util.utcnow()
+
+    def observe(self, old: State | None, new: State | None, paused: bool) -> bool:
+        """Filter our own setpoints before sync. Accept a dial edit until the next slot."""
+        value = manual_target(new)
+        previous = manual_target(old)
+        if value is None or value == previous:
+            return False
+        now = dt_util.utcnow()
+        self._expected = {v: t for v, t in self._expected.items() if t > now}
+        if self._expected.pop(value, None):
+            return True
+        if previous is None or paused or not self.active:
+            return False
+        if native_state(self.hass, self.climate) is False:
+            slot = current_interval(self.plan, now)
+            self._record = TemporaryTarget(value, slot[0], True) if slot else None
+            self._retry = None
+        return False
+
+    async def async_target(self, now: datetime, manual: float) -> float:
+        """Resolve the applicable target, also used to finish a ventilation cycle."""
+        if native_state(self.hass, self.climate) is not False:
+            return manual
+        slot = current_interval(self.plan, now)
+        if not slot:
+            return self._record.manual if self._record else manual
+        period, target = slot
+        if not self._record or self._record.period != period:
+            self._record = TemporaryTarget(
+                self._record.manual if self._record else manual, period
+            )
+        await self._save()
+        if self._record and self._record.overridden:
+            return self._record.manual
+        unit = self.hass.config.units.temperature_unit
+        return round(TemperatureConverter.converter_factory(_C, unit)(target), 1)
+
+    async def async_update(
+        self, now: datetime, blocked, baseline: float | None = None
+    ) -> None:
+        """Execute at boundaries, on reconnect and on reports. Skip redundant writes."""
+        await self._save()
+        if blocked() or not (self.plan["enabled"] or self.active):
+            return
+        native = native_state(self.hass, self.climate)
+        if native is not False:
+            if native and self.active:
+                # The user selected the built-in program. Do not replay an old target.
+                self._record = None
+                await self._save()
+            return
+        state = self.hass.states.get(self.climate)
+        current = manual_target(state)
+        if current is None:
+            return
+        plan = self.plan
+        # A slot can begin while Away. Never save its frost value as manual.
+        target = await self.async_target(now, current if baseline is None else baseline)
+        if (
+            self.plan is not plan
+            or blocked()
+            or state != self.hass.states.get(self.climate)
+            or native_state(self.hass, self.climate) is not False
+        ):
+            return
+        if current == target:
+            self._retry = None
+            if self.active and not current_interval(self.plan, now):
+                self._record = None
+                await self._save()
+            return
+        if (
+            baseline is None
+            and self._last_request == target
+            and self._retry
+            and now < self._retry
+        ):
+            return
+        if (
+            not state.attributes.get("min_temp", -float("inf"))
+            <= target
+            <= state.attributes.get("max_temp", float("inf"))
+        ):
+            _LOGGER.warning(
+                "Outside the allowed temperature range for %s", self.climate
+            )
+            return
+        self._last_request = target
+        self._retry = now + timedelta(minutes=1)
+        self._expected[target] = now + timedelta(seconds=45)
+        await self.hass.services.async_call(
+            "climate",
+            "set_temperature",
+            {"temperature": target},
+            target={"entity_id": self.climate},
+            blocking=True,
+        )

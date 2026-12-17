@@ -1,0 +1,1007 @@
+// The browser loads the real bundled module. Only HA state and transport are simulated.
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { browser } from "./browser.mjs";
+
+const cardType = "aqara-e1-thermostat-card";
+const entryId = "01K8X00YM57A4XK4CGSA59KA0R";
+const editorUrl = "/aqara-e1-schedule?entry_id=" + entryId;
+const t2 = "climate.living_room";
+const t3 = "climate.t3";
+const calendar = "switch.left_radiator_plan";
+const otherCalendar = "switch.renamed_right_plan";
+const windowContact = "binary_sensor.balcony";
+const bindings = {
+  phase: "active",
+  mean: "sensor.mean_temperature",
+  ventilation: "sensor.airing",
+  sensor: "select.source",
+  local_temperature: "sensor.local_probe",
+  battery: "sensor.batteries",
+  child_lock: "switch.renamed_lock",
+  window_detection: "switch.draft_detection",
+  valve_detection: "switch.valve_watch",
+  window_open: "binary_sensor.radiator_draft",
+  valve_alarm: "binary_sensor.valve_error",
+  setup: "binary_sensor.installing",
+  calibrated: "binary_sensor.ready",
+};
+
+function states() {
+  const result = {};
+  function add(entity_id, state, attributes = {}) {
+    result[entity_id] = { entity_id, state, attributes };
+  }
+  for (const id of ["climate.unrelated", t2, t3]) {
+    add(id, "heat", {
+      friendly_name: id === t2 ? "Гостиная · T2" : "T3",
+      hvac_modes: ["heat", "off"],
+      preset_modes: ["manual", "auto", "away"],
+      preset_mode: "manual",
+      supported_features: 17, // Target temperature and preset mode.
+      min_temp: 5,
+      max_temp: 30,
+      target_temp_step: 0.5,
+      temperature: 23,
+      current_temperature: 24,
+    });
+  }
+  // These lookalikes must never become targets, especially the built-in timer.
+  add("switch.living_room_schedule", "off");
+  add("switch.living_room_child_lock", "on");
+  add("switch.t3_schedule", "off");
+  const plan = {
+    aqara_e1: true,
+    entry_id: entryId,
+    has_intervals: true,
+    can_enable: true,
+    sync_temperature: true,
+    sync_mode: false,
+    // Include stale pre-upgrade bindings to prove the card ignores native window data.
+    windows: [windowContact],
+    members: { [t2]: bindings, [t3]: { phase: "manual" } },
+  };
+  // Both aliases describe the same room, deliberately ordered T3 first.
+  add(otherCalendar, "on", { ...plan, climate_entity: t3 });
+  add(calendar, "on", { ...plan, climate_entity: t2 });
+  add(bindings.mean, "20.5", { unit_of_measurement: "°C" });
+  add(bindings.local_temperature, "26", { unit_of_measurement: "°C" });
+  add(bindings.battery, "87", { device_class: "battery", unit_of_measurement: "%" });
+  add(bindings.sensor, "external");
+  add(bindings.ventilation, "idle", { window_open: false });
+  add(bindings.window_detection, "on");
+  add(bindings.valve_detection, "on");
+  add(bindings.calibrated, "on");
+  for (const id of [
+    windowContact,
+    bindings.window_open,
+    bindings.valve_alarm,
+    bindings.setup,
+    bindings.child_lock,
+  ]) {
+    add(id, "off");
+  }
+  return result;
+}
+
+async function openCard(
+  t,
+  { language = "ru", width = 460, touch = false, admin = true, entity = t2 } = {},
+) {
+  const page = await browser.newPage({
+    viewport: { width, height: 980 },
+    deviceScaleFactor:
+      process.env.CARD_SCREENSHOT || process.env.CARD_PRESET_SCREENSHOT || process.env.CARD_AUTO_SCREENSHOT ? 2 : 1,
+    hasTouch: touch,
+    colorScheme: "dark",
+  });
+  const errors = [];
+  t.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  page.setDefaultTimeout(4000);
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.route("**/*", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/dashboard") {
+      return route.fulfill({
+        contentType: "text/html",
+        body: `
+        <!doctype html><meta charset="utf-8">
+        <style>
+          body {margin:0; background:#141414; color:#f3f3f3; font:16px Arial; --primary-text-color:#f3f3f3;
+            --secondary-text-color:#b7b7b7; --card-background-color:#202020; --primary-color:#03a9f4}
+          ha-card {display:block}
+        </style>
+        <script>
+          window.legacy = class extends HTMLElement {};
+          customElements.define("aqara-e1-card", legacy);
+          window.customCards = [{type:"aqara-e1-card",name:"Legacy"}];
+        </script>
+        <script type="module" src="/aqara_e1_static/card.js"></script>`,
+      });
+    }
+    if (path === "/aqara_e1_static/card.js") {
+      return route.fulfill({
+        path: "custom_components/aqara_e1/frontend/card.js",
+        contentType: "text/javascript",
+      });
+    }
+    errors.push(path);
+    return route.abort();
+  });
+  await page.goto("https://ha.example.test/dashboard");
+  await page.evaluate(
+    ({ cardType, entity, language, admin, states }) => {
+      window.calls = [];
+      window.details = [];
+      document.addEventListener("hass-more-info", (event) => details.push(event.detail.entityId));
+      window.hass = {
+        language,
+        locale: { language },
+        user: { is_admin: admin },
+        themes: { darkMode: true },
+        config: { unit_system: { temperature: "°C" } },
+        states,
+        entities: {},
+        devices: {},
+        async callService(...args) {
+          calls.push(structuredClone(args));
+          if (window.rejectService) throw Error("Rejected by test API");
+        },
+      };
+      window.card = document.createElement(cardType);
+      card.setConfig({ type: "custom:" + cardType, climate_entity: entity });
+      card.hass = hass;
+      document.body.append(card);
+    },
+    { cardType, entity, language, admin, states: states() },
+  );
+  await page.locator(".e1-face").waitFor();
+  return page;
+}
+
+const icon = (page, field) => page.locator('.e1-face button[data-icon="' + field + '"]');
+const lit = (page, field) => icon(page, field).evaluate((el) => el.hasAttribute("data-active"));
+const calls = (page) => page.evaluate(() => calls);
+const switchCall = (entity_id, on) => ["switch", on ? "turn_on" : "turn_off", {}, { entity_id }];
+const presetCall = (entity_id, preset_mode) => [
+  "climate", "set_preset_mode", { preset_mode }, { entity_id },
+];
+const presetMenu = (page) => page.locator(".e1-preset-menu");
+const option = (page, mode) => presetMenu(page).locator('button[data-option="' + mode + '"]');
+const presetWarning = (page) => presetMenu(page).locator(".e1-preset-confirm");
+const cancelPreset = (page) => presetMenu(page).locator("button[data-cancel-preset]");
+const confirmPreset = (page) => presetMenu(page).locator("button[data-confirm-preset]");
+
+async function requestPreset(page, mode) {
+  await icon(page, "preset").click();
+  await option(page, mode).click();
+}
+
+// Assert the computed color as well as the reported state, without coupling to a palette.
+async function hue(button) {
+  const css = await button.evaluate((el) => getComputedStyle(el).color);
+  const [red, green, blue] = css.match(/\d+/g).map(Number);
+  if (Math.max(red, green, blue) - Math.min(red, green, blue) < 40) return "neutral";
+  if (green > red && green > blue) return "green";
+  if (red > green && green > red * 0.65 && green > blue) return "yellow";
+  if (red > green && red > blue) return "red";
+  return css;
+}
+
+// HA supplies immutable state updates later than the service call's resolution.
+async function report(page, id, state, attributes = {}) {
+  await page.evaluate(
+    ({ id, state, attributes }) => {
+      const prev = hass.states[id];
+      const next = { ...prev, state, attributes: { ...prev.attributes, ...attributes } };
+      window.hass = { ...hass, states: { ...hass.states, [id]: next } };
+      for (const view of document.querySelectorAll(card.localName)) view.hass = hass;
+    },
+    { id, state, attributes },
+  );
+}
+
+describe("Aqara E1 thermostat card", () => {
+  for (const [language, width] of [
+    ["ru", 460],
+    ["uk", 320],
+    ["en", 390],
+  ]) {
+    test(language + " – room controls, tooltip and details at " + width + "px", async (t) => {
+      const page = await openCard(t, { language, width });
+      assert.equal(await lit(page, "schedule"), true);
+      assert.equal(await lit(page, "child_lock"), false);
+      assert.match(await page.locator(".e1-current").textContent(), /20[.,]5/);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      if (language === "ru" && process.env.CARD_SCREENSHOT) {
+        await page.locator(cardType).screenshot({ path: process.env.CARD_SCREENSHOT });
+      }
+      await icon(page, "child_lock").hover();
+      const tooltip = page.locator(".e1-tooltip");
+      await tooltip.waitFor();
+      assert.match(await tooltip.innerText(), { ru: /блокир/i, uk: /захист/i, en: /lock/i }[language]);
+      await page.locator(".e1-glass").click();
+      await page.locator(".e1-details").waitFor();
+      if (language === "ru" && process.env.CARD_DETAILS_SCREENSHOT) {
+        await page.locator(cardType).screenshot({ path: process.env.CARD_DETAILS_SCREENSHOT });
+      }
+      for (const id of [
+        "battery",
+        "schedule",
+        "mean",
+        "ventilation",
+        "sensor",
+        "sync_temperature",
+        "sync_mode",
+      ]) {
+        assert.ok(await page.locator('[data-detail="' + id + '"]').isVisible(), id);
+      }
+      const charge = await page.locator('[data-detail="battery"]').innerText();
+      assert.match(charge, { ru: /Высокий/, uk: /Високий/, en: /Good/ }[language]);
+      assert.doesNotMatch(charge, /[0-9%]/);
+      for (const old of ["window_detection", "installation", "low_battery", "current_temperature"]) {
+        assert.equal(
+          await page.locator('[data-detail="' + old + '"],[data-icon="' + old + '"]').count(),
+          0,
+        );
+      }
+      assert.equal(await page.locator('[data-detail="mean"]').count(), 1);
+      assert.deepEqual(await calls(page), []);
+    });
+  }
+
+  test("Registration coexists with aqara-e1-card and the editor only offers managed valves", async (t) => {
+    const page = await openCard(t);
+    const meta = await page.evaluate(async (cardType) => {
+      await import("/aqara_e1_static/card.js?v=again");
+      const cls = customElements.get(cardType);
+      const editor = await cls.getConfigElement();
+      editor.setConfig({ type: "custom:" + cardType });
+      editor.hass = hass;
+      document.body.append(editor);
+      const form = editor.querySelector("ha-form");
+      const field = form.schema.find((x) => x.name === "climate_entity");
+      let config;
+      editor.addEventListener("config-changed", (event) => {
+        config = event.detail.config;
+      });
+      form.dispatchEvent(
+        new CustomEvent("value-changed", { detail: { value: { climate_entity: "climate.t3" } } }),
+      );
+      return {
+        legacy: customElements.get("aqara-e1-card") === window.legacy,
+        types: customCards.map((card) => card.type),
+        managed: field.selector.entity.include_entities,
+        stub: (await cls.getStubConfig(hass)).climate_entity,
+        selection: config.climate_entity,
+      };
+    }, cardType);
+    assert.ok(meta.legacy);
+    assert.deepEqual(meta.types, ["aqara-e1-card", cardType]);
+    assert.deepEqual(meta.managed.sort(), [t2, t3]);
+    assert.ok(meta.managed.includes(meta.stub));
+    assert.equal(meta.selection, t3);
+  });
+
+  test("The card editor round-trips hide_auto independently of the selected thermostat", async (t) => {
+    const page = await openCard(t);
+    const result = await page.evaluate(async ({ cardType, t2 }) => {
+      const editor = await customElements.get(cardType).getConfigElement();
+      editor.setConfig({ type: "custom:" + cardType, climate_entity: t2, transparent: false });
+      editor.hass = hass;
+      document.body.append(editor);
+      const form = editor.querySelector("ha-form");
+      const field = form.schema.find((f) => f.name === "hide_auto");
+      const initial = form.data.hide_auto;
+      const labels = {};
+      for (const language of ["ru", "uk", "en"]) {
+        editor.hass = { ...hass, language, locale: { language } };
+        labels[language] = form.computeLabel(field);
+      }
+      const saved = [];
+      editor.addEventListener("config-changed", ({ detail }) => {
+        const config = structuredClone(detail.config);
+        editor.setConfig(config);
+        saved.push([config.hide_auto, form.data.hide_auto, config.climate_entity, config.transparent]);
+      });
+      for (const hide_auto of [true, false]) {
+        form.dispatchEvent(new CustomEvent("value-changed", { detail: { value: { hide_auto } } }));
+      }
+      return { initial, labels, saved, selector: field.selector };
+    }, { cardType, t2 });
+    assert.deepEqual(result.selector, { boolean: {} });
+    assert.equal(result.initial, false);
+    assert.match(result.labels.ru, /скрыть/i);
+    assert.match(result.labels.uk, /приховати/i);
+    assert.match(result.labels.en, /hide/i);
+    assert.deepEqual(result.saved, [[true, true, t2, false], [false, false, t2, false]]);
+    assert.deepEqual(await calls(page), []);
+  });
+
+  test("T2 and T3 mirror the room plan through their own switches, never the device schedule", async (t) => {
+    const page = await openCard(t, { touch: true, width: 320 });
+    await page.evaluate((id) => {
+      const peer = document.createElement(card.localName);
+      peer.setConfig({ type: "custom:" + card.localName, climate_entity: id });
+      peer.hass = hass;
+      document.body.append(peer);
+    }, t3);
+    const views = page.locator(cardType);
+    const first = icon(views.first(), "schedule");
+    const second = icon(views.last(), "schedule");
+    assert.equal(await first.getAttribute("data-phase"), "active");
+    assert.equal(await second.getAttribute("data-phase"), "manual");
+    await first.tap();
+    assert.equal(await first.getAttribute("aria-busy"), "true");
+    assert.deepEqual(await calls(page), [switchCall(calendar, false)]);
+    for (const alias of [calendar, otherCalendar]) await report(page, alias, "off");
+    for (const view of await views.all()) assert.equal(await lit(view, "schedule"), false);
+    await second.tap();
+    assert.deepEqual(await calls(page), [switchCall(calendar, false), switchCall(otherCalendar, true)]);
+    for (const alias of [otherCalendar, calendar]) await report(page, alias, "on");
+    for (const view of await views.all()) assert.equal(await lit(view, "schedule"), true);
+    await second.press("Shift+Enter");
+    assert.ok(page.url().endsWith(editorUrl));
+  });
+
+  test("A long press or Shift+Enter opens the correct room without toggling it", async (t) => {
+    for (const keyboard of [false, true]) {
+      const page = await openCard(t);
+      const button = icon(page, "schedule");
+      if (keyboard) await button.press("Shift+Enter");
+      else {
+        await button.hover();
+        await page.mouse.down();
+        await page.waitForURL("**" + editorUrl);
+        await page.mouse.up();
+      }
+      assert.equal(new URL(page.url()).pathname + new URL(page.url()).search, editorUrl);
+      assert.deepEqual(await calls(page), []);
+    }
+  });
+
+  test("Empty plans lead admins to the editor without enabling a blank week", async (t) => {
+    const page = await openCard(t);
+    await report(page, calendar, "off", { has_intervals: false });
+    await icon(page, "schedule").click();
+    assert.ok(page.url().endsWith(editorUrl));
+    assert.deepEqual(await calls(page), []);
+  });
+
+  test("Non-admins cannot enter the schedule editor or enable an empty plan", async (t) => {
+    const page = await openCard(t, { admin: false });
+    await report(page, calendar, "off", { has_intervals: false });
+    await icon(page, "schedule").press("Shift+Enter");
+    assert.ok(page.url().endsWith("/dashboard"));
+    assert.deepEqual(await calls(page), []);
+  });
+
+  test("A paused plan remains switchable off even if enabling is unavailable", async (t) => {
+    const page = await openCard(t);
+    await report(page, bindings.ventilation, "paused");
+    await report(page, calendar, "on", {
+      can_enable: false,
+      members: { [t2]: { ...bindings, phase: "paused" } },
+    });
+    assert.equal(await icon(page, "schedule").getAttribute("data-phase"), "paused");
+    await icon(page, "schedule").click();
+    assert.deepEqual(await calls(page), [switchCall(calendar, false)]);
+  });
+
+  test("The lock and valve monitor use the renamed switches with confirmed feedback", async (t) => {
+    const page = await openCard(t);
+    const expected = [];
+    for (const key of ["child_lock", "valve_detection"]) {
+      const button = icon(page, key),
+        target = key === "child_lock";
+      await button.click();
+      expected.push(switchCall(bindings[key], target));
+      assert.equal(await button.getAttribute("aria-busy"), "true");
+      assert.deepEqual(await calls(page), expected);
+      await report(page, bindings[key], target ? "on" : "off");
+      assert.equal(await button.getAttribute("aria-pressed"), String(target));
+      assert.notEqual(await button.getAttribute("aria-busy"), "true");
+    }
+  });
+
+  test("Only the integration's confirmed window attribute drives the window indicator", async (t) => {
+    const page = await openCard(t);
+    const button = icon(page, "window_open");
+    await report(page, bindings.window_open, "on");
+    await report(page, windowContact, "on");
+    assert.equal(await lit(page, "window_open"), false);
+    assert.ok(await button.locator(".e1-window-closed").isVisible());
+    await report(page, windowContact, "off");
+    await report(page, bindings.window_open, "off");
+    await report(page, bindings.ventilation, "waiting_open", { window_open: true });
+    assert.equal(await lit(page, "window_open"), true);
+    assert.ok(await button.locator(".e1-window-open").isVisible());
+    await report(page, bindings.ventilation, "unknown_contacts", { window_open: null });
+    assert.notEqual(await button.getAttribute("data-unknown"), null);
+    assert.equal(await lit(page, "window_open"), false);
+    await report(page, bindings.ventilation, "unavailable", { window_open: true });
+    assert.notEqual(await button.getAttribute("data-unknown"), null);
+    assert.deepEqual(await calls(page), []);
+  });
+
+  test("Room temperature uses the integration mean and its units, with no device fallback", async (t) => {
+    const page = await openCard(t);
+    const display = page.locator(".e1-current");
+    await report(page, bindings.mean, "68.5", { unit_of_measurement: "°F" });
+    assert.match(await display.textContent(), /68[.,]5\s*°F/);
+    await page.locator(".e1-glass").click();
+    const row = page.locator('[data-detail="mean"]');
+    assert.match(await row.innerText(), /68[.,]5\s*°F/);
+    await report(page, bindings.mean, "unavailable");
+    assert.equal(await display.textContent(), "—");
+    assert.match(await row.innerText(), /—/);
+    await report(page, t2, "heat", { current_temperature: null });
+    assert.equal(await display.textContent(), "—");
+    await report(page, bindings.mean, "19.5", { unit_of_measurement: "°C" });
+    assert.match(await display.textContent(), /19[.,]5\s*°C/);
+    await page.evaluate((id) => card.setConfig({ climate_entity: id }), t3);
+    assert.equal(await display.textContent(), "—");
+  });
+
+  test("Battery fill without numbers, warning thresholds, unknown readings and reduced motion", async (t) => {
+    const page = await openCard(t);
+    const battery = icon(page, "battery");
+    assert.equal(await battery.locator(".e1-battery-percent").count(), 0);
+    const fill = battery.locator(".e1-battery-fill");
+    const animation = () => battery.evaluate((el) => getComputedStyle(el).animationName);
+    for (const [value, level, color] of [
+      [100, "good", "green"],
+      [51, "good", "green"],
+      [50, "warning", "yellow"],
+      [21, "warning", "yellow"],
+      [20, "low", "red"],
+      [0, "low", "red"],
+    ]) {
+      await report(page, bindings.battery, String(value));
+      assert.equal(await battery.getAttribute("data-level"), level);
+      assert.equal(await hue(battery), color);
+      assert.doesNotMatch(await battery.textContent(), /[0-9%]/);
+      assert.doesNotMatch(await battery.getAttribute("aria-label"), /[0-9%]/);
+      assert.match(await battery.getAttribute("aria-label"), {
+        good: /Высокий/, warning: /Нормальный/, low: /Низкий/,
+      }[level]);
+      assert.ok(Math.abs(Number(await fill.getAttribute("width")) - value * 0.3) < 0.05);
+      assert.equal((await animation()) !== "none", level === "low");
+    }
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    assert.equal(await animation(), "none");
+    assert.equal(await hue(battery), "red");
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    for (const invalid of ["unknown", "unavailable", "101", "-1"]) {
+      await report(page, bindings.battery, invalid);
+      assert.equal(await battery.getAttribute("data-level"), "unknown");
+      assert.equal(await hue(battery), "neutral");
+      assert.equal(await animation(), "none");
+      assert.match(await battery.getAttribute("aria-label"), /Недоступно/);
+    }
+    assert.deepEqual(await calls(page), []);
+  });
+
+  test("Two rows of four keep the wrench tappable to the right of the preset", async (t) => {
+    const page = await openCard(t, { touch: true });
+    for (const width of [320, 390, 460]) {
+      await page.setViewportSize({ width, height: 980 });
+      const { top, bottom } = await page.locator(".e1-face").evaluate((face) => {
+        const mid = face.getBoundingClientRect().top + face.clientHeight / 2;
+        const icons = Array.from(face.querySelectorAll("button[data-icon]"), (el) => {
+          const { left, right, y } = el.getBoundingClientRect();
+          return { name: el.dataset.icon, left, right, y };
+        }).sort((a, b) => a.left - b.left);
+        return { top: icons.filter(i => i.y < mid), bottom: icons.filter(i => i.y >= mid) };
+      });
+      assert.equal(top.length, 4);
+      assert.deepEqual(bottom.map(i => i.name), ["window_open", "schedule", "preset", "fault"]);
+      assert.ok(bottom[2].right <= bottom[3].left, "Preset must not overlap the wrench at " + width);
+      await icon(page, "fault").tap();
+      assert.equal(await page.evaluate(() => window.details.pop()), bindings.valve_alarm);
+    }
+    assert.deepEqual(await calls(page), []);
+  });
+
+  test("The alarm wrench is independent of the valve detection switch", async (t) => {
+    const page = await openCard(t);
+    const alarm = icon(page, "fault");
+    const valve = icon(page, "valve_detection");
+    for (const [state, color, label] of [
+      ["off", "green", "Без ошибок"],
+      ["on", "red", "Ошибка"],
+      ["unavailable", "neutral", "Недоступно"],
+    ]) {
+      await report(page, bindings.valve_alarm, state);
+      assert.ok(await alarm.locator(".e1-wrench").isVisible());
+      assert.ok((await alarm.getAttribute("aria-label")).includes(label));
+      assert.equal(await lit(page, "fault"), state === "on");
+      assert.equal((await alarm.getAttribute("data-unknown")) !== null, state === "unavailable");
+      assert.equal(await hue(alarm), color);
+      assert.equal(await hue(valve), "rgb(104, 200, 239)");
+      await report(page, bindings.valve_detection, "off");
+      assert.equal(await hue(valve), "neutral");
+      assert.equal(await valve.locator(".e1-check-disabled").count(), 0);
+      assert.equal(await hue(alarm), color);
+      await report(page, bindings.valve_detection, "on");
+    }
+    assert.deepEqual(await calls(page), []);
+  });
+
+  test("The preset glyph, tooltip and details follow the E1 independently of the HA calendar", async (t) => {
+    const page = await openCard(t);
+    const preset = icon(page, "preset");
+    const detail = page.locator('[data-detail="preset"]');
+    const glyphs = {
+      manual: ".e1-preset-manual",
+      away: ".e1-preset-away",
+      auto: ".e1-preset-auto",
+      unknown: ".e1-unknown",
+    };
+    await page.locator(".e1-glass").click();
+    await preset.hover();
+    await page.locator(".e1-tooltip").waitFor();
+    for (const [mode, preset_mode, expected, label] of [
+      ["heat", "manual", "manual", "Вручную"],
+      ["heat", "away", "away", "Не дома"],
+      ["heat", "auto", "auto", "Авто"],
+      ["heat", "none", "unknown", "Недоступно"],
+      ["heat", null, "unknown", "Недоступно"],
+      ["heat", "unknown", "unknown", "Недоступно"],
+      ["unavailable", "auto", "unknown", "Недоступно"],
+    ]) {
+      await report(page, t2, mode, { preset_mode });
+      assert.equal(await preset.getAttribute("data-preset"), expected);
+      for (const [name, selector] of Object.entries(glyphs)) {
+        assert.equal(await preset.locator(selector).isVisible(), name === expected, selector);
+      }
+      const title = await preset.getAttribute("aria-label");
+      assert.ok(title.startsWith("Предустановка · " + label), title);
+      assert.equal(await page.locator(".e1-tooltip").innerText(), title);
+      assert.equal(await detail.locator("dd").innerText(), label);
+      assert.equal(await icon(page, "schedule").getAttribute("data-phase"), "active");
+      assert.ok(await lit(page, "schedule"));
+    }
+    assert.deepEqual(await calls(page), []);
+  });
+
+  for (const [language, labels] of [
+    ["ru", ["Вручную", "Не дома", "Авто"]],
+    ["uk", ["Вручну", "Немає вдома", "Авто"]],
+    ["en", ["Manual", "Away", "Auto"]],
+  ]) {
+    test(language + " – inline preset menu, current option and outside dismissal", async (t) => {
+      const page = await openCard(t, { language, width: language === "ru" ? 460 : 320 });
+      const preset = icon(page, "preset");
+      await preset.click();
+      const menu = presetMenu(page);
+      await menu.waitFor();
+      if (language === "ru" && process.env.CARD_PRESET_SCREENSHOT) {
+        await page.locator(cardType).screenshot({ path: process.env.CARD_PRESET_SCREENSHOT });
+      }
+      const bounds = await menu.boundingBox();
+      assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= page.viewportSize().width);
+      for (const [i, mode] of ["manual", "away", "auto"].entries()) {
+        const choice = option(page, mode);
+        assert.ok(await choice.isVisible());
+        assert.ok((await choice.innerText()).includes(labels[i]));
+        assert.equal(await choice.getAttribute("aria-pressed"), String(mode === "manual"));
+      }
+      await option(page, "manual").click();
+      assert.ok(await menu.isHidden());
+      await preset.click();
+      await page.mouse.click(4, 4);
+      assert.ok(await menu.isHidden());
+      for (const [mode, label] of [["away", labels[1]], ["auto", labels[2]]]) {
+        await requestPreset(page, mode);
+        const warning = presetWarning(page);
+        assert.ok(await warning.isVisible());
+        const message = await warning.locator("p").innerText();
+        assert.match(message, { ru: /график/i, uk: /графік/i, en: /schedule/i }[language]);
+        assert.ok(message.includes(label), message);
+        assert.match(
+          await cancelPreset(page).innerText(),
+          { ru: /отмена/i, uk: /скасувати/i, en: /cancel/i }[language],
+        );
+        assert.ok(await cancelPreset(page).evaluate((b) => b.matches(":focus")));
+        assert.ok(await confirmPreset(page).isVisible());
+        assert.ok((await confirmPreset(page).innerText()).includes(label));
+        const box = await warning.boundingBox();
+        assert.ok(box.x >= 0 && box.x + box.width <= page.viewportSize().width);
+        if (mode === "auto" && language === "ru" && process.env.CARD_AUTO_SCREENSHOT) {
+          await page.locator(cardType).screenshot({ path: process.env.CARD_AUTO_SCREENSHOT });
+        }
+        await cancelPreset(page).click();
+        assert.ok(await menu.isHidden());
+      }
+      assert.deepEqual(await page.evaluate(() => window.details), []);
+      assert.deepEqual(await calls(page), []);
+    });
+  }
+
+  test("Hiding Auto applies to both menus but an external Auto preset remains visible and reversible", async (t) => {
+    const page = await openCard(t);
+    const preset = icon(page, "preset");
+    const detail = page.locator('[data-detail="preset"]');
+    await page.evaluate((id) => card.setConfig({ climate_entity: id, hide_auto: true }), t2);
+    await report(page, t2, "heat", { preset_mode: "auto" });
+    assert.equal(await preset.getAttribute("data-preset"), "auto");
+    assert.ok(await preset.locator(".e1-preset-auto").isVisible());
+    await preset.click();
+    assert.ok(await option(page, "auto").isHidden());
+    assert.equal(await presetMenu(page).locator("button[data-option]:visible").count(), 2);
+    await page.keyboard.press("Escape");
+    await page.locator(".e1-glass").click();
+    assert.equal(await detail.locator("dd").innerText(), "Авто");
+    await detail.locator("button").click();
+    assert.ok(await option(page, "auto").isHidden());
+    assert.ok(await option(page, "away").isVisible());
+    await option(page, "manual").click();
+    await report(page, t2, "heat", { preset_mode: "manual" });
+    assert.equal(await preset.getAttribute("data-preset"), "manual");
+    await page.evaluate((id) => card.setConfig({ climate_entity: id, hide_auto: false }), t2);
+    await preset.click();
+    assert.ok(await option(page, "auto").isVisible());
+    assert.deepEqual(await calls(page), [presetCall(t2, "manual")]);
+  });
+
+  for (const mode of ["away", "auto"]) {
+    test(mode + " is immediate only if the room schedule is confirmed off", async (t) => {
+      const page = await openCard(t);
+      for (const state of ["unknown", "unavailable"]) {
+        await report(page, calendar, state);
+        await requestPreset(page, mode);
+        assert.ok(await presetWarning(page).isVisible());
+        assert.match(await presetWarning(page).innerText(), /график отопления не действует/i);
+        if (state === "unknown") await page.keyboard.press("Escape");
+        else await page.mouse.click(4, 4);
+        assert.ok(await presetMenu(page).isHidden());
+        assert.deepEqual(await calls(page), []);
+      }
+      await report(page, calendar, "off");
+      await requestPreset(page, mode);
+      assert.ok(await presetWarning(page).isHidden());
+      assert.deepEqual(await calls(page), [presetCall(t2, mode)]);
+    });
+
+    test(mode + " confirmation cannot affect another valve or use a removed preset", async (t) => {
+      const page = await openCard(t);
+      await requestPreset(page, mode);
+      const oldConfirm = await confirmPreset(page).elementHandle();
+      await page.evaluate((id) => card.setConfig({ climate_entity: id }), t3);
+      assert.ok(await presetWarning(page).isHidden());
+      await oldConfirm.evaluate((b) => b.click());
+      await requestPreset(page, mode);
+      assert.ok(await presetWarning(page).isVisible());
+      await report(page, t3, "heat", { preset_modes: ["manual", mode === "auto" ? "away" : "auto"] });
+      assert.ok(await presetWarning(page).isHidden());
+      await confirmPreset(page).evaluate((b) => b.click());
+      assert.deepEqual(await calls(page), []);
+    });
+
+    test(mode + " repeated confirmation sends only one preset command to the selected E1", async (t) => {
+      const page = await openCard(t);
+      await report(page, calendar, "on", { sync_mode: true });
+      await requestPreset(page, mode);
+      assert.match(await presetWarning(page).innerText(), /на всех связанных E1 в комнате/i);
+      assert.deepEqual(await calls(page), []);
+      await confirmPreset(page).evaluate((b) => { b.click(); b.click(); });
+      assert.ok(await presetMenu(page).isHidden());
+      assert.equal(await icon(page, "preset").getAttribute("data-preset"), "manual");
+      await report(page, t2, "heat", { preset_mode: mode });
+      assert.ok(await lit(page, "schedule"));
+      await requestPreset(page, mode);
+      assert.ok(await presetMenu(page).isHidden());
+      assert.deepEqual(await calls(page), [presetCall(t2, mode)]);
+    });
+  }
+
+  test("A small dial has room for the warning and a changed sync setting invalidates it", async (t) => {
+    const page = await openCard(t, { width: 320 });
+    await page.evaluate((id) => card.setConfig({ climate_entity: id, illustration_size: 30 }), t2);
+    await report(page, calendar, "on", { sync_mode: true });
+    await requestPreset(page, "auto");
+    const box = await presetWarning(page).boundingBox();
+    const cardBox = await page.locator(cardType).boundingBox();
+    assert.ok(box.y >= cardBox.y && box.y + box.height <= cardBox.y + cardBox.height);
+    assert.ok(box.width > (await page.locator(".e1-face").boundingBox()).width);
+    await report(page, bindings.battery, "65");
+    assert.ok(await presetWarning(page).isVisible());
+    await report(page, calendar, "on", { sync_mode: false });
+    assert.ok(await presetMenu(page).isHidden());
+    await confirmPreset(page).evaluate((b) => b.click());
+    assert.deepEqual(await calls(page), []);
+  });
+
+  test("Ventilation reports need no dialog and invalidate an outstanding manual choice", async (t) => {
+    const page = await openCard(t);
+    const preset = icon(page, "preset");
+    for (const pending of [false, true]) {
+      if (pending) {
+        await requestPreset(page, "auto");
+        assert.ok(await presetWarning(page).isVisible());
+      }
+      await report(page, bindings.ventilation, "paused", { window_open: true });
+      await report(page, t2, "heat", { preset_mode: "away", temperature: 5 });
+      assert.ok(await presetMenu(page).isHidden());
+      assert.equal(await preset.getAttribute("data-preset"), "away");
+      await confirmPreset(page).evaluate((b) => b.click());
+      await report(page, bindings.ventilation, "idle", { window_open: false });
+      await report(page, t2, "heat", { preset_mode: "manual", temperature: 23 });
+      assert.equal(await preset.getAttribute("data-preset"), "manual");
+      assert.ok(await presetMenu(page).isHidden());
+      assert.deepEqual(await calls(page), []);
+    }
+  });
+
+  test("Away remains guarded via the details and keyboard when Auto is hidden", async (t) => {
+    const page = await openCard(t);
+    await page.evaluate((id) => card.setConfig({ climate_entity: id, hide_auto: true }), t2);
+    await page.locator(".e1-glass").click();
+    const trigger = page.locator('[data-detail="preset"] button');
+    for (const accept of [false, true]) {
+      await trigger.press("Enter");
+      await page.keyboard.press("End");
+      assert.ok(await option(page, "away").evaluate((b) => b.matches(":focus")));
+      await page.keyboard.press("Enter");
+      assert.ok(await presetWarning(page).isVisible());
+      assert.deepEqual(await calls(page), []);
+      if (accept) await page.keyboard.press("ArrowRight");
+      await page.keyboard.press("Enter");
+      assert.ok(await presetMenu(page).isHidden());
+      assert.deepEqual(await calls(page), accept ? [presetCall(t2, "away")] : []);
+    }
+  });
+
+  test("Touch selection waits for a matching device report without affecting the calendar", async (t) => {
+    const page = await openCard(t, { touch: true, width: 320 });
+    const preset = icon(page, "preset");
+    await page.clock.install();
+    await preset.tap();
+    await option(page, "away").tap();
+    assert.ok(await presetWarning(page).isVisible());
+    assert.deepEqual(await calls(page), []);
+    await confirmPreset(page).tap();
+    assert.ok(await presetMenu(page).isHidden());
+    await page.clock.fastForward(20000);
+    assert.ok(await page.locator(".e1-error").isHidden());
+    await report(page, bindings.battery, "42");
+    await report(page, t3, "heat", { preset_mode: "away" });
+    assert.equal(await preset.getAttribute("aria-busy"), "true");
+    assert.equal(await preset.getAttribute("data-preset"), "manual");
+    await preset.press("Enter");
+    assert.ok(await presetMenu(page).isHidden());
+    await report(page, t2, "heat", { preset_mode: "away" });
+    assert.notEqual(await preset.getAttribute("aria-busy"), "true");
+    assert.equal(await preset.getAttribute("data-preset"), "away");
+    await page.locator(".e1-glass").tap();
+    await page.locator('[data-detail="preset"] button').tap();
+    assert.equal(await option(page, "away").getAttribute("aria-pressed"), "true");
+    await option(page, "auto").tap();
+    assert.ok(await presetWarning(page).isVisible());
+    assert.deepEqual(await calls(page), [presetCall(t2, "away")]);
+    await confirmPreset(page).tap();
+    await report(page, t2, "heat", { preset_mode: "auto" });
+    assert.ok(await preset.locator(".e1-preset-auto").isVisible());
+    assert.equal(await page.locator('[data-detail="preset"] dd').innerText(), "Авто");
+    assert.equal(await icon(page, "schedule").getAttribute("data-phase"), "active");
+    assert.deepEqual(await page.evaluate(() => window.details), []);
+    assert.deepEqual(await calls(page), [presetCall(t2, "away"), presetCall(t2, "auto")]);
+  });
+
+  test("Preset keyboard navigation skips unsupported modes, cancels and confirms", async (t) => {
+    const page = await openCard(t);
+    const preset = icon(page, "preset");
+    const focused = () => page.evaluate(() => card.shadowRoot.activeElement?.dataset.option);
+    await report(page, t2, "heat", { preset_modes: ["none", "eco", "manual", "auto"] });
+    await preset.press("Enter");
+    assert.equal(await focused(), "manual");
+    assert.equal(await presetMenu(page).locator("button[data-option]:visible").count(), 2);
+    for (const mode of ["none", "eco", "away"]) assert.ok(await option(page, mode).isHidden());
+    await page.keyboard.press("ArrowDown");
+    assert.equal(await focused(), "auto");
+    await page.keyboard.press("ArrowUp");
+    assert.equal(await focused(), "manual");
+    await page.keyboard.press("Escape");
+    assert.ok(await presetMenu(page).isHidden());
+    assert.deepEqual(await calls(page), []);
+    await preset.press("Space");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    assert.ok(await cancelPreset(page).evaluate((b) => b.matches(":focus")));
+    assert.deepEqual(await calls(page), []);
+    await page.keyboard.press("ArrowRight");
+    assert.ok(await confirmPreset(page).evaluate((b) => b.matches(":focus")));
+    await page.keyboard.press("Enter");
+    assert.deepEqual(await calls(page), [presetCall(t2, "auto")]);
+    await report(page, t2, "heat", { preset_mode: "auto" });
+    await preset.press("Enter");
+    assert.equal(await focused(), "auto");
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("Space");
+    assert.deepEqual(await calls(page), [presetCall(t2, "auto"), presetCall(t2, "manual")]);
+  });
+
+  test("No unsupported preset is sent when the mode list or availability changes", async (t) => {
+    const page = await openCard(t);
+    const preset = icon(page, "preset");
+    await report(page, t2, "heat", { preset_mode: "none", preset_modes: ["none", "manual", "auto"] });
+    await preset.click();
+    assert.ok(await option(page, "none").isHidden());
+    assert.equal(await page.evaluate(() => card.shadowRoot.activeElement?.dataset.option), "manual");
+    for (const [state, preset_modes] of [
+      ["unavailable", ["manual", "auto"]],
+      ["heat", ["none", "eco"]],
+      ["heat", []],
+      ["heat", null],
+    ]) {
+      await report(page, t2, state, { preset_modes });
+      assert.equal(await preset.getAttribute("aria-disabled"), "true");
+      await preset.press("Enter");
+      assert.ok(await presetMenu(page).isHidden());
+    }
+    assert.deepEqual(await calls(page), []);
+  });
+
+  test("Changing the configured valve closes the menu and cancels pending confirmation", async (t) => {
+    const page = await openCard(t);
+    await page.clock.install();
+    const preset = icon(page, "preset");
+    const select = (id) => page.evaluate((id) => card.setConfig({ climate_entity: id }), id);
+    await preset.click();
+    await select(t3);
+    assert.ok(await presetMenu(page).isHidden());
+    await requestPreset(page, "away");
+    await confirmPreset(page).click();
+    assert.equal(await preset.getAttribute("aria-busy"), "true");
+    await select(t2);
+    await report(page, t3, "heat", { preset_mode: "away" });
+    await page.clock.fastForward(31000);
+    assert.ok(await page.locator(".e1-error").isHidden());
+    assert.notEqual(await preset.getAttribute("aria-busy"), "true");
+    assert.equal(await preset.getAttribute("data-preset"), "manual");
+    assert.deepEqual(await calls(page), [presetCall(t3, "away")]);
+  });
+
+  for (const failure of ["rejection", "timeout"]) {
+    test("Preset " + failure + " preserves the confirmed state and releases the control", async (t) => {
+      const page = await openCard(t);
+      if (failure === "rejection") await page.evaluate(() => { window.rejectService = true; });
+      else await page.clock.install();
+      const preset = icon(page, "preset");
+      await requestPreset(page, "auto");
+      await confirmPreset(page).click();
+      if (failure === "timeout") {
+        await page.clock.fastForward(29000);
+        assert.equal(await preset.getAttribute("aria-busy"), "true");
+        await page.clock.fastForward(2000);
+      }
+      const error = page.locator(".e1-error");
+      await error.waitFor();
+      assert.match(await error.innerText(), /[а-я]/i);
+      assert.notEqual(await preset.getAttribute("aria-busy"), "true");
+      assert.equal(await preset.getAttribute("data-preset"), "manual");
+      await preset.click();
+      assert.equal(await option(page, "manual").getAttribute("aria-pressed"), "true");
+      assert.deepEqual(await calls(page), [presetCall(t2, "auto")]);
+    });
+  }
+
+  test("Read-only indicators open the right HA entity and never send commands", async (t) => {
+    const page = await openCard(t);
+    for (const field of ["battery", "fault", "connected", "window_open"]) {
+      await icon(page, field).click();
+    }
+    assert.deepEqual(await page.evaluate(() => window.details), [
+      bindings.battery,
+      bindings.valve_alarm,
+      t2,
+      bindings.ventilation,
+    ]);
+    assert.deepEqual(await calls(page), []);
+    assert.ok(await page.locator(".e1-details").isHidden());
+  });
+
+  test("A built-in schedule conflict blocks activation and leaves all switches untouched", async (t) => {
+    const page = await openCard(t);
+    await report(page, calendar, "off", { can_enable: false });
+    await icon(page, "schedule").click();
+    const error = page.locator(".e1-error");
+    assert.ok(await error.isVisible());
+    assert.match(await error.innerText(), /Schedule.*выключен/);
+    await report(page, bindings.child_lock, "unavailable");
+    assert.equal(await icon(page, "child_lock").getAttribute("aria-disabled"), "true");
+    await icon(page, "child_lock").press("Enter");
+    assert.deepEqual(await calls(page), []);
+  });
+
+  test("Repeated input cannot double-switch a lock before its confirmation", async (t) => {
+    const page = await openCard(t);
+    const lock = icon(page, "child_lock");
+    await lock.press("Enter");
+    await lock.press("Enter");
+    assert.deepEqual(await calls(page), [switchCall(bindings.child_lock, true)]);
+    await report(page, bindings.child_lock, "on");
+    await lock.press("Enter");
+    assert.deepEqual(await calls(page), [
+      switchCall(bindings.child_lock, true),
+      switchCall(bindings.child_lock, false),
+    ]);
+  });
+
+  test("Power follows HA feedback and disables the dial when heating is off", async (t) => {
+    const page = await openCard(t);
+    const power = page.locator(".e1-power");
+    await page.clock.install();
+    await power.click();
+    await page.clock.fastForward(20000);
+    assert.equal(await power.getAttribute("aria-busy"), "true");
+    assert.ok(await page.locator(".e1-error").isHidden());
+    await report(page, t2, "off");
+    assert.equal(await power.getAttribute("aria-busy"), "false");
+    const ring = page.locator(".e1-ring");
+    assert.equal(await ring.getAttribute("aria-disabled"), "true");
+    await power.click();
+    await page.clock.fastForward(29000);
+    assert.equal(await power.getAttribute("aria-busy"), "true");
+    await page.clock.fastForward(2000);
+    assert.equal(await power.getAttribute("aria-busy"), "false");
+    assert.ok(await page.locator(".e1-error").isVisible());
+    assert.deepEqual(
+      await calls(page),
+      ["off", "heat"].map((hvac_mode) => ["climate", "set_hvac_mode", { hvac_mode }, { entity_id: t2 }]),
+    );
+  });
+
+  test("Keyboard steps and a clockwise bezel turn issue a single command per gesture", async (t) => {
+    const page = await openCard(t);
+    const ring = page.locator(".e1-ring");
+    await ring.press("ArrowUp");
+    assert.deepEqual(await calls(page), [
+      ["climate", "set_temperature", { temperature: 23.5 }, { entity_id: t2 }],
+    ]);
+    await report(page, t2, "heat", { temperature: 23.5 });
+    const { x, y, width, height } = await ring.boundingBox();
+    await page.mouse.move(x + width / 2, y + height * 0.025);
+    await page.mouse.down();
+    await page.mouse.move(x + width * 0.85, y + height * 0.15, { steps: 10 });
+    assert.equal((await calls(page)).length, 1);
+    await page.mouse.up();
+    const log = await calls(page);
+    assert.equal(log.length, 2);
+    const result = log[1][2].temperature;
+    assert.deepEqual(log[1], ["climate", "set_temperature", { temperature: result }, { entity_id: t2 }]);
+    assert.ok(result > 23.5 && result <= 30 && Number.isInteger(result * 2));
+  });
+
+  test("A rejected service call shows a localized error and keeps the reported lock state", async (t) => {
+    const page = await openCard(t);
+    await page.evaluate(() => {
+      window.rejectService = true;
+    });
+    await icon(page, "child_lock").click();
+    const error = page.locator(".e1-error");
+    await error.waitFor();
+    assert.match(await error.innerText(), /[а-я]/i);
+    assert.equal(await lit(page, "child_lock"), false);
+    assert.notEqual(await icon(page, "child_lock").getAttribute("aria-busy"), "true");
+    assert.deepEqual(await calls(page), [switchCall(bindings.child_lock, true)]);
+  });
+
+  test("A missing device acknowledgment clears pending UI without retrying", async (t) => {
+    const page = await openCard(t);
+    await page.clock.install();
+    const button = icon(page, "valve_detection");
+    await button.click();
+    await report(page, bindings.battery, "86");
+    assert.equal(await button.getAttribute("aria-busy"), "true");
+    await page.clock.fastForward(7000);
+    await page.locator(".e1-error").waitFor();
+    assert.notEqual(await button.getAttribute("aria-busy"), "true");
+    assert.equal(await lit(page, "valve_detection"), true);
+    assert.deepEqual(await calls(page), [switchCall(bindings.valve_detection, false)]);
+  });
+});

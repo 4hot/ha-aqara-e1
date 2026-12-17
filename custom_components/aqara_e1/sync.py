@@ -1,0 +1,289 @@
+"""Mirror reported E1 setpoints, operating modes and presets within one room."""
+
+import logging
+from collections.abc import Callable, Iterator, Mapping
+from datetime import datetime, timedelta
+from math import isfinite
+from typing import TypeGuard
+
+from homeassistant.core import HomeAssistant, State
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.util import dt as dt_util
+
+from .away import AwayTransition
+from .const import CONF_SYNC_MODE, CONF_SYNC_TEMPERATURE
+from .schedule import ValveSchedule, current_interval, manual_target, native_state
+
+_LOGGER = logging.getLogger(__name__)
+
+# A physical dial change and an MQTT confirmation arrive through the same
+# climate entity. Keep a short history per property for out-of-order reports.
+_ACK_TIMEOUT = timedelta(seconds=30)
+_SERVICES = {
+    "hvac_mode": "set_hvac_mode",
+    "preset_mode": "set_preset_mode",
+    "temperature": "set_temperature",
+}
+type Value = str | float
+
+
+def _available(state: State | None) -> TypeGuard[State]:
+    return bool(
+        state
+        and state.state in ("heat", "off")
+        and not state.attributes.get("restored")
+    )
+
+
+def _value(state: State, key: str) -> Value | None:
+    if key == "hvac_mode":
+        return state.state
+    value = state.attributes.get(key)
+    if key == "preset_mode":
+        return value if value in ("manual", "auto", "away") else None
+    if isinstance(value, (int, float)) and isfinite(value):
+        return value
+    return None
+
+
+class RoomSync:
+    """Queue only changed fields. Each valve drains its own queue under its lock."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        options: Mapping,
+        members: Mapping[str, ValveSchedule],
+        paused: Callable[[], bool],
+    ) -> None:
+        self.hass = hass
+        self._members = members
+        self._paused = paused
+        self._keys = []
+        if options.get(CONF_SYNC_MODE):
+            self._keys.extend(("hvac_mode", "preset_mode"))
+        if options.get(CONF_SYNC_TEMPERATURE):
+            self._keys.append("temperature")
+        self._pending: dict[str, dict[str, Value]] = {member: {} for member in members}
+        self._expected: dict[tuple[str, str], dict[Value, datetime]] = {}
+        self._away = {member: AwayTransition() for member in members}
+
+    def reset(self) -> None:
+        """Never replay old changes after a disconnect or a ventilation cycle."""
+        for changes in self._pending.values():
+            changes.clear()
+        self._expected.clear()
+        for transition in self._away.values():
+            transition.reset()
+
+    def _outstanding(self, member: str, key: str) -> dict[Value, datetime]:
+        now = dt_util.utcnow()
+        outstanding = self._expected.setdefault((member, key), {})
+        for value, deadline in list(outstanding.items()):
+            if deadline <= now:
+                del outstanding[value]
+        return outstanding
+
+    @property
+    def deadlines(self) -> Iterator[datetime | None]:
+        return (a.deadline for a in self._away.values())
+
+    def waiting(self, source: str) -> bool:
+        return self._away[source].deadline is not None
+
+    def observe(self, source: str, old: State | None, new: State | None) -> set[str]:
+        """Resolve ambiguous Away temperatures before either schedule or sync sees an edit."""
+        schedule = self._members[source]
+        transition = self._away[source]
+        if self._paused():
+            self.reset()
+            schedule.observe(old, new, paused=True)
+            return set()
+        if not _available(old) or not _available(new):
+            self._pending[source].clear()
+            transition.reset()
+            for key in _SERVICES:
+                self._expected.pop((source, key), None)
+            schedule.observe(old, new, paused=True)
+            return set()
+
+        before = transition.before
+        value = _value(new, "temperature")
+        # A previous dial command may still be unconfirmed. It cannot satisfy
+        # or block a new restore after this valve has actually entered Away.
+        if (
+            _value(new, "preset_mode") == "away"
+            and _value(old, "preset_mode") != "away"
+        ):
+            self._expected.pop((source, "temperature"), None)
+            self._pending[source].pop("temperature", None)
+        recovered = (
+            before is not None
+            and value == before
+            and _value(old, "preset_mode") != "away"
+        )
+        transition.observe(
+            self.hass,
+            old,
+            new,
+            expected=value in self._outstanding(source, "temperature")
+            or schedule.expects(value)
+            or recovered,
+        )
+        waiting = self.waiting(source) or recovered
+        generated = schedule.observe(old, new, paused=waiting)
+        return self._mirror(source, old, new, waiting or generated, before)
+
+    def release_dials(self, now: datetime) -> None:
+        """No Away report followed. Process only the held temperature, once."""
+        for source, transition in self._away.items():
+            old = transition.dial_from
+            if not old or not transition.deadline or transition.deadline > now:
+                continue
+            # A mirrored Away command can take longer than the unsolicited
+            # split reports. Do not copy its frost target back to the sender.
+            if until := self._outstanding(source, "preset_mode").get("away"):
+                transition.deadline = until
+                continue
+            transition.reset()
+            new = self.hass.states.get(source)
+            if not self._paused() and _available(new):
+                generated = self._members[source].observe(old, new, paused=False)
+                self._mirror(source, old, new, generated, None, dial_only=True)
+
+    def _mirror(
+        self,
+        source: str,
+        old: State,
+        new: State,
+        skip_temperature: bool,
+        before: float | None,
+        *,
+        dial_only: bool = False,
+    ) -> set[str]:
+        away = new.attributes.get("preset_mode") == "away"
+
+        # A report can acknowledge one command and carry an independent edit.
+        # Acknowledging a temperature must never hide an actual mode change.
+        mode_ack = False
+        changes = {}
+        for key in self._keys:
+            if dial_only and key != "temperature":
+                continue
+            value = _value(new, key)
+            previous = _value(old, key)
+            if value is None or value == previous:
+                continue
+            outstanding = self._outstanding(source, key)
+            if outstanding.pop(value, None):
+                if key != "temperature":
+                    mode_ack = True
+                continue
+            if key == "temperature":
+                if away:
+                    # The frost-protection target is local to each E1.
+                    continue
+                # Leaving Away may restore the old target in a separate report
+                # before the new command arrives. Only filter that first value
+                # while a different setpoint is still awaiting confirmation.
+                if skip_temperature or (outstanding and value == before):
+                    continue
+            if previous is None or (new.state == "off" and key != "hvac_mode"):
+                continue
+
+            changes[key] = value
+
+        # A mode confirmation can include a temporary setpoint from the E1.
+        if mode_ack:
+            changes.pop("temperature", None)
+        if not changes:
+            return set()
+        for key in changes:
+            self._pending[source].pop(key, None)
+        peers = set()
+        for target in self._members:
+            if target != source and _available(self.hass.states.get(target)):
+                if "temperature" in changes and self._away[target].dial_from:
+                    # This edit is newer than the unconfirmed dial report.
+                    self._away[target].reset()
+                self._pending[target].update(changes)
+                peers.add(target)
+        return peers
+
+    def restore(self, source: str, now: datetime) -> float | None:
+        """Repair only a valve still showing Away. Let an active HA slot win."""
+        transition = self._away[source]
+        if transition.dial_from or not transition.deadline:
+            return None
+        target = transition.before
+        state = self.hass.states.get(source)
+        if (
+            target is None
+            or self._paused()
+            or not _available(state)
+            or state.state != "heat"
+            or _value(state, "preset_mode") not in ("manual", "auto")
+            or _value(state, "temperature") == target
+            or native_state(self.hass, source) is True
+        ):
+            transition.reset()
+            return None
+        schedule = self._members[source]
+        if manual_target(state) is not None and (
+            schedule.active or current_interval(schedule.plan, now)
+        ):
+            transition.reset()
+            return target
+        if transition.deadline > now:
+            return None
+        # A publish is not confirmation. Retain the baseline across another
+        # Away cycle if the E1 never reports a change, without periodic writes.
+        transition.deadline = None
+        if transition.early_target is not None:
+            # The E1 may ignore a setpoint sent alongside the mode command
+            # while still in Away. Retry once after a confirmed mode change.
+            self._pending[source].setdefault("temperature", transition.early_target)
+        elif not self._outstanding(source, "temperature"):
+            self._pending[source].setdefault("temperature", target)
+        return None
+
+    async def async_apply(self, target: str) -> None:
+        """Issue individual commands, suppress confirmations and skip unchanged peers."""
+        pending = self._pending[target]
+        for key, service in _SERVICES.items():
+            if key not in pending:
+                continue
+            if self._paused():
+                self.reset()
+                return
+            value = pending.pop(key)
+            state = self.hass.states.get(target)
+            if not _available(state):
+                pending.clear()
+                return
+            outstanding = self._outstanding(target, key)
+            if _value(state, key) == value and not outstanding:
+                continue
+            if key == "temperature" and not (
+                state.attributes.get("min_temp", -float("inf"))
+                <= value
+                <= state.attributes.get("max_temp", float("inf"))
+            ):
+                continue
+
+            if key == "temperature":
+                self._away[target].early_target = (
+                    value if _value(state, "preset_mode") == "away" else None
+                )
+            outstanding[value] = dt_util.utcnow() + _ACK_TIMEOUT
+            try:
+                await self.hass.services.async_call(
+                    "climate",
+                    service,
+                    {key: value},
+                    target={"entity_id": target},
+                    blocking=True,
+                )
+            except (HomeAssistantError, TimeoutError) as err:
+                outstanding.pop(value, None)
+                _LOGGER.warning("Room sync for %s (%s): %s", target, key, err)

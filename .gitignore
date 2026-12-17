@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+reports/
+.uv-cache/
+.python/
+.tools/
+/.install-test/
+node_modules/

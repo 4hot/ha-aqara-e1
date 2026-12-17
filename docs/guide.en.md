@@ -1,0 +1,286 @@
+[Overview](../README.md) · [Русский](guide.ru.md)
+
+# Aqara E1 for Home Assistant
+
+**User guide · Version 0.5.7**
+
+Control one or more [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqtt.io/devices/SRTS-A01.html) devices through Zigbee2MQTT. Create one integration entry per room. Its thermostats share temperature sensors, window contacts and a weekly heating schedule. You can also link their target temperatures, heating modes or both. The setup wizard handles this without YAML or separate automations.
+
+![Two living room thermostats showing a 21 °C target and a 20.5 °C room reading.](images/linked-thermostats.png)
+
+*The screenshots use sample data. Both radiators share a room reading and a schedule. Each has its own child lock.*
+
+## Contents
+
+- [Installation](#installation)
+- [Set up a room](#set-up-a-room) · [Change room settings](#change-room-settings)
+- [Thermostat card](#thermostat-card) · [Choosing Away or Auto](#choosing-away-or-auto) · [Calendar colors](#calendar-colors)
+- [Weekly heating schedule](#weekly-heating-schedule) · [Wednesday example](#wednesday-example)
+- [Thermostat synchronization](#thermostat-synchronization) · [Returning from Away](#returning-from-away)
+- [Room temperature](#room-temperature) · [Sensor fallback](#sensor-fallback) · [Check MQTT delivery](#check-mqtt-delivery)
+- [Ventilation](#ventilation)
+- [Upgrades](#upgrades) · [Combine or remove thermostats](#combine-or-remove-thermostats)
+- [Development and testing](#development-and-testing)
+
+## Installation
+
+Set up MQTT and Zigbee2MQTT, pair each E1 and check that Home Assistant has discovered it. Enable these MQTT entities for each thermostat.
+
+| Entity | Purpose |
+| --- | --- |
+| Thermostat (`climate`) | Reports the target temperature, heating mode and preset, and accepts changes |
+| **Sensor** (`select`) | Selects the `external` or `internal` temperature sensor |
+| **External temperature input** (`number`) | Receives the room temperature |
+| **Schedule** (`switch`) | Required for the Home Assistant room schedule. Keep the entity enabled and its switch **off** |
+
+1. Download `aqara-e1-0.5.7.zip` from **Releases**. To build it yourself, run `python3 scripts/build.py` from the project root. The build extracts the Home Assistant icons from `assets` and writes the ZIP to `dist/`.
+2. Extract the ZIP into your Home Assistant configuration directory. Check that the manifest is at `/config/custom_components/aqara_e1/manifest.json` if your configuration directory is `/config/`.
+3. Restart Home Assistant.
+4. Close the windows and let any existing ventilation cycle finish. Disable old automations that send temperature readings to these thermostats or control them when windows open. If one automation manages several radiators, move the whole group together.
+
+Already using the integration? See [Upgrades](#upgrades).
+
+## Set up a room
+
+Go to **Settings → Devices & services → Add integration → Aqara E1**. The wizard uses the language of your Home Assistant profile. English, Russian and Ukrainian are available.
+
+1. **Select thermostats**. Select all the E1s in this room at once. The first is the primary thermostat. Enable either or both [synchronization options](#thermostat-synchronization) if needed.
+2. **Temperature**. Choose the room sensors and how long to wait before using the internal sensors if all external readings are lost.
+3. **Ventilation**. Choose the window contacts, action and delays. Select **Save room**.
+4. **Heating schedule**. Select **Open the weekly schedule editor** or finish setup with the schedule off. You can come back to this step later.
+
+Use a separate entry for each room. An E1 can belong to only one entry at a time.
+
+| Setting | Options | Default |
+| --- | --- | --- |
+| Sync target temperature | Let any E1 set the target for the room | Off |
+| Sync heating mode and preset | Share heating on/off and Manual, Away or Auto | Off |
+| Room temperature sensors | One or more `sensor` entities with the `temperature` device class | Select at least one |
+| Delay before switching to the internal sensor | 1–60 minutes | 5 minutes |
+| Window sensors | Up to five `binary_sensor` entities. The `on` state must mean open. Door contacts work too | Leave empty to disable |
+| Action when a window stays open | **Set Away preset** or **Turn off heating** | Set Away preset |
+| Opening delay | 3–5 minutes | 3 minutes |
+| Delay after all windows close | 1–60 minutes | 20 minutes |
+
+Before using **Set Away preset**, check `away_preset_temperature` on each E1's device page. Each thermostat keeps its own Away temperature. Ventilation leaves these values and the stored schedule intact.
+
+### Change room settings
+
+Open **Settings → Devices & services → Aqara E1** and select the gear next to the room. The entry title includes all thermostat names, for example **Living room · A + B**. A custom room name stays at the beginning.
+
+| Room settings | What you can change |
+| --- | --- |
+| **Select thermostats** | Edit **Additional thermostats** and the two synchronization options. The primary thermostat stays in the room |
+| **Temperature** | Change the sensors and the fallback delay |
+| **Ventilation** | Change the window contacts, action and delays |
+| **Heating schedule** | Select **Open the weekly schedule editor**. Editing requires a Home Assistant administrator account |
+
+## Thermostat card
+
+After restarting Home Assistant, refresh the dashboard with **Ctrl+F5**. Select **Edit dashboard → Add card → Aqara E1 Thermostat**. Pick a thermostat from the integration. For two radiators, add two cards and select a different thermostat on each, for example `climate.t2` and `climate.t3`.
+
+The card finds related entities through Home Assistant's entity registry. You can change **Device name**, **Illustration size**, **Transparent background** and **Transparent detail tiles** on each card.
+
+The integration registers the bundled card automatically. You do not need to add a Lovelace resource. The display and dial controls are adapted from **ha-home-card v0.2.2**. Existing `custom:aqara-e1-card` cards continue to work independently.
+
+For a YAML dashboard, specify the card type and the thermostat's entity ID.
+
+```yaml
+type: custom:aqara-e1-thermostat-card
+climate_entity: climate.t2
+```
+
+### Controls and indicators
+
+Hover over an icon or focus it with **Tab** to read its tooltip. A switch updates when Home Assistant confirms the change. If an entity is missing, its control is unavailable.
+
+| Control or reading | How to use it |
+| --- | --- |
+| White dial | While heating is on, drag the rim with a mouse or finger to change the target. You can also use the arrow keys |
+| Center of the display | The large digits show the target. Tap to see the room temperature, selected sensor, ventilation and synchronization settings |
+| Temperature above the icons | The integration's **External temperature** entity shows one sensor reading or the average of available readings. A dash means no valid reading |
+| Power | Switch between `heat` and `off`. With mode synchronization enabled, the other thermostats follow |
+| Battery | The fill shows the remaining charge. Green means above 50%, yellow means 21–50%, flashing red means 20% or less, and gray means unavailable. Red stays steady with reduced motion enabled. Tap for the exact value |
+| Lock | Toggle the child lock on this E1 |
+| Valve | Toggle valve detection (`valve_detection`). Light blue means on and gray means off. Check the tooltip if the switch is unavailable |
+| Wrench at the lower right | Check `valve_alarm`. Green means no alarm, red means a valve problem and gray means no data. Tap for details |
+| Window | See the actual room contact state and tap for ventilation details |
+| Calendar | Toggle the shared room schedule. Administrators can hold the icon or press **Shift+Enter** to edit it. If there are no intervals, a tap opens the editor for an administrator |
+| Preset, to the right of the calendar | Choose **Manual** (hand), **Away** (house with an arrow) or **Auto** (Ⓐ) on the display. The **Preset** row in the details opens the same menu |
+| Other indicators | Tap to see the corresponding Home Assistant entity |
+
+The window icon follows the `window_open` attribute of the integration's **Ventilation** sensor. It opens as soon as any contact opens and closes when all contacts close, even during the delay before heating resumes. A question mark means no contacts are configured or their state is unknown. The card does not read or toggle the E1's built-in window detection.
+
+### Choosing Away or Auto
+
+The preset menu highlights the current mode. Use the arrow keys and **Enter**, or tap a choice. Select the current mode, click outside the menu or press **Esc** to dismiss it.
+
+![Preset menu on one E1 and a warning that choosing Away will pause the heating schedule on all linked E1s.](images/away-confirmation.png)
+
+When the room schedule is on, choosing **Away** or **Auto** on the card asks you to confirm the pause. The warning applies to this thermostat or, with mode synchronization enabled, to all linked thermostats in the room.
+
+- Select **Use Away** or **Use Auto** to send the command. **Cancel** or **Esc** keeps the current preset.
+- When the schedule is off, the card sends the command immediately. If its state is unknown, the card asks for confirmation.
+- Window control, changes from another E1 and automations run without a prompt. The card displays the reported preset.
+
+After a preset or power change, the card waits up to **30 seconds** for the selected E1 to confirm. The icon updates as soon as the reply arrives. The card blocks duplicate commands while waiting. If the command fails, it displays an error and keeps the last confirmed state.
+
+The room schedule stays enabled and keeps its intervals. To resume the current interval, turn heating on, select **Manual** and leave the E1's built-in **Schedule** off. Choosing a preset on the card sends no command to the built-in schedule.
+
+To remove **Auto** from the menu, edit that card, enable **Hide Auto mode** and save. In YAML, set `hide_auto: true`. Auto is visible by default. If a linked E1 or an automation selects Auto, the card still shows Ⓐ and lets you return to Manual.
+
+### Calendar colors
+
+Each E1 has a **Heating schedule** switch for the same room schedule. Leave each switch available so the cards can find it. Toggling either switch affects the entire room, even with both synchronization options off. Different rooms have independent schedules.
+
+| Calendar | Meaning for this thermostat |
+| --- | --- |
+| Gray | Schedule off |
+| Light blue | Between intervals |
+| Orange | Active interval |
+| Purple | Paused, for example during ventilation |
+| Yellow | Manual override |
+
+Two E1s can show different colors if one is off or paused. Check the tooltip if the calendar is unavailable. To enable the schedule from the card, save at least one interval, connect MQTT and make sure every E1 reports its built-in **Schedule** as `off`. If a built-in program is active, use the [weekly editor](#weekly-heating-schedule). You can turn the room schedule off even if MQTT is disconnected. The intervals remain saved.
+
+## Weekly heating schedule
+
+**Keep heating on, select Manual and leave the E1's built-in Schedule off.** In Manual, the valve still regulates heat to reach its target. Home Assistant changes that target during the intervals you set.
+
+The room schedule starts off for a new room. Open **Room settings → Heating schedule → Open the weekly schedule editor**. An administrator can also hold the calendar on a thermostat card.
+
+1. Select a weekday and choose **Add interval**.
+2. Set **Start**, **End** and **Temperature**. Times use 15-minute steps. Choose 5–30 °C in 0.5 °C steps. Intervals cannot overlap. To cross midnight, end the first interval at 24:00 and start the next day's interval at 00:00.
+3. Use **Copy day** to apply those intervals to other days. Review the destination days before choosing **Replace**.
+4. Turn on the **Home Assistant** switch, check the graph and select **Save**.
+
+The editor warns you if a thermostat's built-in **Schedule** is on. Saving an enabled room schedule turns off the built-in program and waits for confirmation. The E1 keeps its `schedule_settings`. You can re-enable its program manually after disabling the room schedule. Keep the MQTT **Schedule** entity available so the integration can read its state.
+
+### Wednesday example
+
+![Wednesday with heating set to 21 °C from 10:00 to 14:00 and 23 °C from 18:00 to 20:00.](images/heating-schedule.png)
+
+Add **10:00–14:00 at 21 °C** and **18:00–20:00 at 23 °C** on Wednesday. Leave the other days empty. If you set 22.5 °C manually at 16:00, heating follows the evening interval at 18:00 and returns to 22.5 °C at 20:00.
+
+The temperatures next to the thermostat names show their manual settings when the editor loaded. Selecting an E1 changes the graph preview. The room still has one schedule.
+
+### What happens during an interval
+
+- The scheduler sets a target only when the E1 reports `heat` and `manual`. It leaves `off`, `auto`, `away` and the selected temperature sensor unchanged. A built-in schedule that is on or has an unknown state also prevents scheduled changes on that device.
+- Home Assistant saves each E1's manual temperature before sending a temporary target. Outside intervals, each valve returns to its own manual setting.
+- Turning the dial or changing the target in Home Assistant during an interval saves the new manual value and overrides the schedule until the next interval. Temperature synchronization can share this edit with the room.
+- An open window pauses the schedule. When the closing delay ends, the integration checks which interval applies then. It restores that target or the manual temperature as appropriate.
+- The schedule uses the local time and time zone configured in Home Assistant. Home Assistant stores the intervals. If Home Assistant or MQTT stops, a valve may keep its last target. Once communication resumes, the scheduler checks the current interval.
+- You can disable the schedule while an E1 is unavailable. Restoring its manual value requires a connection. Wait for restoration and any ventilation cycle to finish before removing a thermostat.
+
+## Thermostat synchronization
+
+In **Room settings → Select thermostats**, two independent switches control which changes travel between radiators. Both work in either direction. The primary E1 identifies the room entry. Any E1 in the room can initiate a change.
+
+| Option | What the other available thermostats receive |
+| --- | --- |
+| **Sync target temperature** | A new target from a dial or Home Assistant. For example, when Zigbee2MQTT reports a change to 22.5 °C, the other E1s receive a command for 22.5 °C. Changes in measured room temperature do not alter this target |
+| **Sync heating mode and preset** | Heating on or off (`heat`, `off`) and preset changes (`manual`, `auto`, `away`). Each E1 retains its own Away temperature |
+
+Enabling synchronization preserves the existing settings until the next change. The integration skips unavailable E1s. Once they reconnect, they follow the next change. It filters confirmations of scheduled targets so that temporary values do not replace another E1's manual setting. Changes from other automations can propagate like dial adjustments.
+
+Synchronization pauses as soon as a window opens and remains paused until restoration finishes. This lets each radiator return to its own settings.
+
+### Returning from Away
+
+An E1 may report a temperature and a preset in separate messages. The integration remembers the target on each valve before it enters Away. It recognizes the temporary temperature using that E1's `away_preset_temperature` or its minimum temperature if the entity is unavailable.
+
+Suppose both E1s were set to **23.5 °C** and use **5 °C** for Away.
+
+1. **Entering Away.** If a valve reports 5 °C before it reports Away, the integration waits up to 5 seconds before syncing that value or treating it as a manual schedule override. If the preset stays unchanged, a genuine dial change to 5 °C takes effect. A linked E1 with a pending Away command can take up to 30 seconds to confirm.
+2. **Leaving Away.** Each E1 gets 5 seconds from its own confirmation of Manual or Auto to restore the previous target. If one returns to 23.5 °C and the other stays at 5 °C, only the second receives a correction. If both stay at 5 °C, each receives its own correction.
+3. **Other changes.** A new temperature chosen during the transition takes priority. In Manual, an active Home Assistant interval resumes immediately. The integration leaves an active built-in Schedule alone.
+
+For manual preset changes, the integration keeps the previous target in memory. If Home Assistant restarts or the connection drops during the transition, it does not guess the previous target. [Automatic ventilation](#ventilation) saves the original settings on disk.
+
+## Room temperature
+
+One sensor supplies its reading directly. With multiple sensors, the integration averages all valid readings and rounds the result to 0.1 °C. For example, 20 °C and 21 °C give 20.5 °C. Readings in °F or K are converted to °C. Missing entities, nonnumeric values, `unknown`, `unavailable` and temperatures outside the E1's 0–55 °C input range are excluded.
+
+### Sensor fallback
+
+| Sensor availability | What happens in the room |
+| --- | --- |
+| At least one valid reading | Each E1 receives the current room temperature in `external` mode |
+| All readings lost | Transmission pauses and one timer starts for the room |
+| A reading returns before the delay expires | The timer is canceled and transmission resumes |
+| No valid readings throughout the delay | The integration requests `internal` on every E1. Each radiator uses its own sensor |
+| A reading returns after fallback | The integration immediately requests `external` on each E1 and sends the current reading as each one confirms |
+
+The countdown starts when Home Assistant has no valid values. An unchanged number remains valid. If a sensor stops reporting and its last value remains visible, check device availability monitoring in Zigbee2MQTT. Restarting Home Assistant or reloading the entry restarts the countdown. Commands to an offline broker or thermostat must wait for reconnection.
+
+### Check MQTT delivery
+
+The integration locates the associated MQTT entities by their Zigbee2MQTT identifiers. You do not have to enter device names, broker addresses or MQTT topics.
+
+1. The integration selects `external` using `select.select_option` and waits for each E1 to confirm.
+2. It calls `number.set_value` separately to send the room temperature through the MQTT Discovery entity.
+3. Normal changes are sent at most once per minute. The first reading after switching back to external mode bypasses that delay. A stable reading is refreshed about every five minutes. Reconnecting to MQTT triggers a fresh update.
+
+On each E1 device page, **External temperature** shows the calculated room reading. Its attributes include `available_sources` (number of valid readings), `sensor_mode` (selected sensor) and `fallback_at` (planned fallback time in UTC).
+
+The input `number` entity can remain `unknown` because Zigbee2MQTT may not report the written value. To verify delivery, listen to `zigbee2mqtt/<name>/set/#` using your MQTT prefix and the E1's friendly name. Look for messages on `zigbee2mqtt/<name>/set/sensor` and `zigbee2mqtt/<name>/set/external_temperature_input`.
+
+## Ventilation
+
+![Two open-window indicators and paused calendars, with Away targets of 16 °C and 14 °C.](images/ventilation.png)
+
+With **Set Away preset** selected, each E1 switches automatically. Here, radiator A uses 16 °C and B uses 14 °C. The red window indicates an open contact and the purple calendar indicates a paused schedule. The dashboard can stay closed.
+
+1. **A window opens.** A shared timer runs while at least one window is open. If all windows close before the opening delay expires, heating stays as it was.
+2. **The opening delay expires.** Home Assistant saves the heating mode, preset and target for each E1 before applying the selected action. A thermostat already off stays off. A thermostat already in Away stays there if the selected action is **Set Away preset**.
+3. **All windows close.** The return timer starts only after every contact confirms it is closed. Reopening a window or losing a contact reading resets the timer. If the last window closes at 10:10, reopens and closes again at 10:25, the default 20-minute delay ends at 10:45.
+4. **Heating resumes.** The integration restores the previous mode and preset, taking the current schedule interval into account. It keeps each saved state until the E1 confirms restoration.
+
+The **Ventilation** sensor shows the current phase. Its attributes include `window_open`, `deadline` in UTC, `saved_mode`, `saved_preset` and `saved_temperature`. The integration retries unconfirmed commands at increasing intervals. After four unsuccessful attempts, the sensor shows **Check thermostat**. Check the E1 and its Zigbee2MQTT connection. Reconnecting or reloading the entry allows further attempts.
+
+Restarting Home Assistant or changing room settings preserves the saved heating state. Timers restart once reliable contact states are available. Removing all window contacts during ventilation starts restoration immediately.
+
+Restoration may overwrite manual changes made during a ventilation cycle. Wait for it to finish before removing the integration. If you disable the room entry, restore your previous automations or select `internal` on any E1 that no longer receives external readings.
+
+## Upgrades
+
+To upgrade from **0.1.0–0.5.6**, extract `aqara-e1-0.5.7.zip` into the Home Assistant configuration directory, replacing the integration files. Check that `custom_components/aqara_e1/` contains `away.py`, `switch.py`, `frontend/card.js`, `frontend/editor.js` and all three language files under `translations/`. Restart Home Assistant and refresh the dashboard with **Ctrl+F5**.
+
+Existing room entries, sensors, synchronization settings, schedules and intervals are preserved.
+
+- Upgrading from 0.1.0 sets the internal sensor fallback delay to 5 minutes. Upgrades from 0.2.0 or later retain your chosen delay.
+- When upgrading from 0.5.0, the formerly ungrouped schedule switch moves to the primary E1 and retains its entity ID. Each additional E1 gets a switch for the same schedule. Existing cards and automations can keep using the original entity.
+- The `brand` directory includes two icon sizes. Home Assistant Core 2026.12.2 loads them locally in both light and dark themes.
+
+### Combine or remove thermostats
+
+Separate entries stay independent after an upgrade. To combine them, let any ventilation cycle finish and wait for each thermostat to return to its manual target. Record the second room's settings, then remove only its **Aqara E1** integration entry. Zigbee2MQTT pairing and MQTT devices remain in place.
+
+In the first room, open **Select thermostats → Additional thermostats** and add the second E1. If the room schedule is active, the new device's built-in **Schedule** must be available and off. Otherwise, disable the room schedule in the editor before adding the E1.
+
+To remove an additional E1, wait for restoration to finish, then deselect it under **Additional thermostats**. Arrange another source of external readings or switch that E1 to `internal`.
+
+## Development and testing
+
+The Home Assistant tests use Core 2026.12.2 with MQTT Discovery, a simulated broker and simulated E1 devices. To run them locally, use Python 3.14.2 or a later 3.14 release. Run these commands from the project root.
+
+```sh
+python3.14 -m venv .venv
+.venv/bin/python -m pip install -r requirements-test.txt
+.venv/bin/python scripts/build.py
+.venv/bin/python -m pytest -q
+```
+
+The browser tests use Node.js 22.17 or later and Chromium. Linux CI uses the browser supplied by the test dependencies.
+
+```sh
+npm ci --prefix browser_tests --ignore-scripts --no-audit --no-fund
+node --test browser_tests/*.test.mjs
+```
+
+The CI pipeline builds the ZIP, extracts it into a separate directory and tests that installation. The **editor** job loads the bundled thermostat card and schedule editor in Chromium against a simulated Home Assistant API. The **package** job verifies and publishes the same ZIP.
+
+Tests cover icon delivery, room setup and membership changes, upgrades, MQTT commands, temperature averaging, sensor fallback, multiple windows, timer cancellation and individual restoration after a restart. Paired E1 tests exercise A → B and B → A with all four combinations of synchronization settings. They cover temperature changes, power, all three presets, delayed or repeated reports, feedback prevention and recovery after ventilation.
+
+Away regression tests replay the timing between split reports, including a missing reply to a restoration command. The device model uses a 5–30 °C range in 0.5 °C increments. One scenario uses a 23.8 °C reading, a 23.5 °C target and a 5 °C Away temperature.

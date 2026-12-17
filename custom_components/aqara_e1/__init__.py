@@ -1,0 +1,464 @@
+"""Shared room settings and independent Zigbee2MQTT Aqara E1 controllers."""
+
+import asyncio
+import logging
+from collections.abc import Callable, Iterator, Mapping
+from datetime import datetime, timedelta
+from hashlib import sha256
+
+from homeassistant.components import mqtt
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import Platform
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.event import (
+    async_track_entity_registry_updated_event,
+    async_track_point_in_utc_time,
+    async_track_state_change_event,
+    async_track_state_report_event,
+    async_track_time_interval,
+)
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+from homeassistant.util import dt as dt_util
+
+from .const import (
+    CONF_CLIMATE,
+    CONF_EXTRA_THERMOSTATS,
+    CONF_SCHEDULE,
+    CONF_TEMPERATURES,
+    CONF_UNIQUE_ID,
+    CONF_WINDOWS,
+    DOMAIN,
+)
+from .panel import async_setup_panel
+from .schedule import (
+    ValveSchedule,
+    async_disable_programs,
+    empty_schedule,
+    native_state,
+    native_switch,
+    next_boundary,
+    schedule_store,
+)
+from .sync import RoomSync
+from .temperature import RoomTemperature, TemperatureFeed
+from .windows import Ventilation, snapshot_store
+
+_LOGGER = logging.getLogger(__name__)
+PLATFORMS = [Platform.SENSOR, Platform.SWITCH]
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+async def async_setup(hass: HomeAssistant, config: dict) -> bool:
+    """Expose the editor and authenticated API once for all rooms."""
+    await async_setup_panel(hass)
+    return True
+
+
+def _members(entry: ConfigEntry) -> Iterator[tuple[str, Mapping[str, str]]]:
+    """Preserve the original 0.1.0 primary sensor IDs and ventilation snapshot."""
+    yield entry.entry_id, entry.data
+    for extra in entry.options.get(CONF_EXTRA_THERMOSTATS, []):
+        # The MQTT ID survives an entity rename and reordering. Never use raw
+        # discovery strings as storage paths.
+        identifier = sha256(extra[CONF_UNIQUE_ID].encode()).hexdigest()[:24]
+        yield f"{entry.entry_id}_{identifier}", extra
+
+
+class E1Controller(DataUpdateCoordinator):
+    """Serialize commands and track acknowledgments separately for each valve."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        key: str,
+        controls: Mapping[str, str],
+        temperature: RoomTemperature,
+    ) -> None:
+        super().__init__(hass, _LOGGER, name=DOMAIN, config_entry=entry)
+        self.key = key
+        self.feed = TemperatureFeed(hass, controls, temperature)
+        self.windows = Ventilation(hass, entry, controls[CONF_CLIMATE], key)
+        self.schedule = ValveSchedule(
+            hass,
+            controls[CONF_CLIMATE],
+            key,
+            entry.options.get(CONF_SCHEDULE, empty_schedule()),
+        )
+        self._lock = asyncio.Lock()
+
+    async def async_reconcile(self, room: "Room") -> None:
+        """A missing or sleeping E1 must not block other radiators."""
+        async with self._lock:
+            if room.stopped:
+                return
+            if room.connected:
+                try:
+                    now = dt_util.utcnow()
+                    saved = self.windows.saved
+                    restore_target = None
+                    if (
+                        saved
+                        and saved.preset == "manual"
+                        and self.windows.open is False
+                        and (
+                            self.windows.deadline is None
+                            or now >= self.windows.deadline
+                        )
+                        and (self.schedule.plan["enabled"] or self.schedule.active)
+                    ):
+                        # Resolve the current interval before restoring, even when
+                        # several scheduled transitions happened with the window open.
+                        plan = self.schedule.plan
+                        restore_target = await self.schedule.async_target(
+                            now, saved.temperature
+                        )
+                        if self.schedule.plan is not plan:
+                            # A new reconciliation was queued during storage I/O.
+                            return
+                    if room.stopped or not room.connected:
+                        return
+                    await self.windows.async_update(now, restore_target)
+                except (HomeAssistantError, TimeoutError) as err:
+                    _LOGGER.warning(
+                        "Window control for %s: %s", self.windows.climate, err
+                    )
+                baseline = room.sync.restore(self.windows.climate, dt_util.utcnow())
+                await room.sync.async_apply(self.windows.climate)
+
+                def blocked() -> bool:
+                    return (
+                        room.stopped
+                        or not room.connected
+                        or self.windows.open is not False
+                        or self.windows.saved is not None
+                        or room.sync.waiting(self.windows.climate)
+                    )
+
+                if room.connected and not room.stopped:
+                    try:
+                        await self.schedule.async_update(
+                            dt_util.utcnow(), blocked, baseline
+                        )
+                    except (HomeAssistantError, TimeoutError) as err:
+                        _LOGGER.warning(
+                            "Schedule for %s: %s", self.windows.climate, err
+                        )
+                if room.connected and not room.stopped:
+                    try:
+                        await self.feed.async_update(dt_util.utcnow())
+                    except (HomeAssistantError, TimeoutError) as err:
+                        _LOGGER.warning(
+                            "Temperature feed for %s: %s", self.windows.climate, err
+                        )
+            self.async_update_listeners()
+
+
+class Room:
+    """Listen once to room inputs, and dispatch commands to the relevant E1s."""
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        self.hass = hass
+        self._entry = entry
+        # The entry object is modified in place. Keep the last applied values
+        # to distinguish an editor save from a change of sensors or members.
+        self._setup_data = entry.data
+        self._setup_title = entry.title
+        self._applied_options = entry.options
+        self.temperature = RoomTemperature(entry)
+        self._contacts = entry.options[CONF_WINDOWS]
+        self.controllers = {
+            controls[CONF_CLIMATE]: E1Controller(
+                hass, entry, key, controls, self.temperature
+            )
+            for key, controls in _members(entry)
+        }
+        self.sync = RoomSync(
+            hass,
+            entry.options,
+            {name: v.schedule for name, v in self.controllers.items()},
+            self._sync_paused,
+        )
+        self._by_control = {
+            entity_id: controller
+            for controller in self.controllers.values()
+            for entity_id in (
+                controller.windows.climate,
+                controller.feed.select,
+                controller.feed.number,
+                native_switch(hass, controller.windows.climate),
+            )
+            if entity_id
+        }
+        self._cancel_deadline: Callable[[], None] | None = None
+        self._wake_at: datetime | None = None
+        self.stopped = False
+        self.connected = False
+
+    @callback
+    def apply_schedule_change(self) -> bool:
+        """Switch plans in place without losing setpoints, MQTT state or window timers."""
+        entry = self._entry
+        previous = self._applied_options
+        current = entry.options
+        if (
+            self.stopped
+            or entry.title != self._setup_title
+            or entry.data != self._setup_data
+            or current.get(CONF_SCHEDULE) == previous.get(CONF_SCHEDULE)
+            or {k: v for k, v in current.items() if k != CONF_SCHEDULE}
+            != {k: v for k, v in previous.items() if k != CONF_SCHEDULE}
+        ):
+            return False
+        self._applied_options = current
+        plan = current.get(CONF_SCHEDULE, empty_schedule())
+        for valve in self.controllers.values():
+            valve.schedule.plan = plan
+        self._schedule_deadline()
+        self._wake()
+        return True
+
+    def schedule_members(self) -> list[dict]:
+        """Provide the real manual setpoint for each thermostat to the editor."""
+        members = []
+        for entity_id, valve in self.controllers.items():
+            state = self.hass.states.get(entity_id)
+            saved = valve.windows.saved
+            fallback = saved.temperature if saved and saved.preset == "manual" else None
+            members.append(
+                {
+                    "name": state.name if state else entity_id,
+                    "entity_id": entity_id,
+                    "manual": valve.schedule.manual_celsius(fallback),
+                    "native": native_state(self.hass, entity_id),
+                    "native_entity_id": native_switch(self.hass, entity_id),
+                }
+            )
+        return members
+
+    def can_enable_schedule(self) -> bool:
+        return (
+            not self.stopped
+            and self.connected
+            and all(
+                native_state(self.hass, name) is not None for name in self.controllers
+            )
+        )
+
+    async def async_disable_native(self) -> bool:
+        return self.can_enable_schedule() and await async_disable_programs(
+            self.hass, list(self.controllers)
+        )
+
+    def _sync_paused(self) -> bool:
+        """Prevent interventions and the original settings from spreading to peers."""
+        return (
+            self.stopped
+            or not self.connected
+            or any(
+                valve.windows.saved is not None or valve.windows.open
+                for valve in self.controllers.values()
+            )
+        )
+
+    async def async_start(self) -> None:
+        """Load each snapshot before taking an initial reading of all room inputs."""
+        valves = self.controllers.values()
+        await asyncio.gather(
+            *(
+                load()
+                for valve in valves
+                for load in (valve.windows.async_load, valve.schedule.async_load)
+            )
+        )
+        self.connected = mqtt.is_connected(self.hass)
+        self.temperature.start(self.hass, dt_util.utcnow())
+        for valve in valves:
+            valve.windows.start()
+        watch = [*self._by_control, *self.temperature.sources, *self._contacts]
+        for unsubscribe in (
+            async_track_state_change_event(self.hass, watch, self._changed),
+            async_track_state_report_event(
+                self.hass, [valve.feed.select for valve in valves], self._reported
+            ),
+            async_track_entity_registry_updated_event(self.hass, watch, self._renamed),
+            async_track_time_interval(self.hass, self._wake, timedelta(minutes=1)),
+            mqtt.async_subscribe_connection_status(self.hass, self._connection),
+            self._stop,
+        ):
+            self._entry.async_on_unload(unsubscribe)
+        self._schedule_deadline()
+        await asyncio.gather(*(v.async_reconcile(self) for v in valves))
+
+    @callback
+    def _stop(self) -> None:
+        self.stopped = True
+        if self._cancel_deadline:
+            self._cancel_deadline()
+
+    @callback
+    def _connection(self, connected: bool) -> None:
+        self.connected = connected
+        self.sync.reset()
+        for valve in self.controllers.values():
+            valve.feed.reset()
+            valve.windows.reset_attempts()
+        self._wake()
+
+    @callback
+    def _renamed(self, event) -> None:
+        """Follow both primary and additional MQTT controls and shared inputs."""
+        if not (old := event.data.get("old_entity_id")):
+            return
+        new = event.data["entity_id"]
+        if old.startswith("switch."):
+            self.hass.config_entries.async_schedule_reload(self._entry.entry_id)
+            return
+
+        def renamed(controls):
+            return {
+                k: new if k != CONF_UNIQUE_ID and v == old else v
+                for k, v in controls.items()
+            }
+
+        options = dict(self._entry.options)
+        for key in (CONF_TEMPERATURES, CONF_WINDOWS):
+            options[key] = [new if item == old else item for item in options[key]]
+        if CONF_EXTRA_THERMOSTATS in options:
+            options[CONF_EXTRA_THERMOSTATS] = [
+                renamed(c) for c in options[CONF_EXTRA_THERMOSTATS]
+            ]
+        self.hass.config_entries.async_update_entry(
+            self._entry, data=renamed(self._entry.data), options=options
+        )
+
+    @callback
+    def _reported(self, event) -> None:
+        """A rapid reversal can confirm external without changing HA's cached state."""
+        valve = self._by_control[event.data["entity_id"]]
+        if not self.stopped and valve.feed.acknowledge(event.data["new_state"]):
+            self._dispatch(valve)
+
+    @callback
+    def _changed(self, event) -> None:
+        if self.stopped:
+            return
+        entity_id = event.data["entity_id"]
+        if valve := self._by_control.get(entity_id):
+            if entity_id == valve.feed.select:
+                valve.feed.acknowledge(event.data.get("new_state"))
+            elif entity_id == valve.windows.climate:
+                old, new = event.data.get("old_state"), event.data.get("new_state")
+                for peer in self.sync.observe(entity_id, old, new):
+                    self._dispatch(self.controllers[peer])
+                if self.sync.waiting(entity_id):
+                    self._schedule_deadline()
+            self._dispatch(valve)
+            return
+        state = event.data.get("new_state")
+        if entity_id in self._contacts:
+            for valve in self.controllers.values():
+                valve.windows.observe(entity_id, state)
+            if self._sync_paused():
+                self.sync.reset()
+        else:
+            self.temperature.observe(entity_id, state, dt_util.utcnow())
+        self._schedule_deadline()
+        self._wake()
+
+    @callback
+    def _schedule_deadline(self) -> None:
+        """Wake for split reports, windows, sensors and schedule boundaries."""
+        now = dt_util.utcnow()
+        deadlines = [
+            self.temperature.fallback_at,
+            next_boundary(now)
+            if self._entry.options.get(CONF_SCHEDULE, {}).get("enabled")
+            else None,
+            *(v.windows.deadline for v in self.controllers.values()),
+            *self.sync.deadlines,
+        ]
+        nearest = min((d for d in deadlines if d and d > now), default=None)
+        # A climate update on a second E1 must not cancel an already due
+        # callback for the first one. An early wake rechecks all deadlines.
+        if self._cancel_deadline:
+            if self._wake_at is not None and (not nearest or self._wake_at <= nearest):
+                return
+            self._cancel_deadline()
+            self._cancel_deadline = None
+        self._wake_at = nearest
+        if nearest:
+            self._cancel_deadline = async_track_point_in_utc_time(
+                self.hass, self._deadline_reached, nearest
+            )
+
+    @callback
+    def _deadline_reached(self, now: datetime) -> None:
+        self._cancel_deadline = None
+        if not self.stopped:
+            self._wake()
+            self._schedule_deadline()
+
+    @callback
+    def _dispatch(self, valve: E1Controller) -> None:
+        self._entry.async_create_task(
+            self.hass, valve.async_reconcile(self), "Update radiator"
+        )
+
+    @callback
+    def _wake(self, now: datetime | None = None) -> None:
+        if not self.stopped:
+            self.sync.release_dials(dt_util.utcnow())
+            for valve in self.controllers.values():
+                self._dispatch(valve)
+
+
+type E1Entry = ConfigEntry[Room]
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: E1Entry) -> bool:
+    """Start one entry per room, including existing single-radiator entries."""
+    if not await mqtt.async_wait_for_mqtt_client(hass):
+        raise ConfigEntryNotReady("MQTT is not ready")
+    from .config_flow import group_title
+
+    # Upgrade legacy titles such as "t2" even if the user never reopens Options.
+    # Preserve a custom room label as a prefix and track our generated suffix.
+    previous = entry.data.get("member_title")
+    primary = group_title(hass, entry.data, {})
+    group = group_title(hass, entry.data, entry.options)
+    if previous or entry.options.get(CONF_EXTRA_THERMOSTATS):
+        custom = entry.title.removesuffix(f" · {previous}") if previous else entry.title
+        if custom in (primary, group, previous, entry.data[CONF_CLIMATE]):
+            custom = ""
+        title = (
+            f"{custom} · {group}" if custom and group != primary else custom or group
+        )
+        if previous != group or title != entry.title:
+            hass.config_entries.async_update_entry(
+                entry, title=title, data={**entry.data, "member_title": group}
+            )
+    entry.runtime_data = Room(hass, entry)
+    await entry.runtime_data.async_start()
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    entry.async_on_unload(entry.add_update_listener(_reload))
+    return True
+
+
+async def _reload(hass: HomeAssistant, entry: E1Entry) -> None:
+    if not entry.runtime_data.apply_schedule_change():
+        await hass.config_entries.async_reload(entry.entry_id)
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: E1Entry) -> bool:
+    """Cancel listeners and timers while retaining active ventilation cycles."""
+    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: E1Entry) -> None:
+    """Forget saved snapshots on permanent removal only."""
+    for key, _ in _members(entry):
+        await snapshot_store(hass, key).async_remove()
+        await schedule_store(hass, key).async_remove()

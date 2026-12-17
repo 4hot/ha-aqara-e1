@@ -1,0 +1,89 @@
+<img src="custom_components/aqara_e1/brand/icon.png" alt="Aqara E1" width="84" align="right">
+
+# Aqara E1 for Home Assistant
+
+[English](#english) · [Русский](#русский) · [Release notes / Что нового в v0.5.7](releases/v0.5.7.md)
+
+Control all the [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqtt.io/devices/SRTS-A01.html) valves in a room through Zigbee2MQTT. Use the temperature where you sit, pause heating when a window opens and set a weekly schedule.
+
+Управляйте всеми термоголовками Aqara E1 в комнате через Zigbee2MQTT. Выберите датчики у рабочего стола или дивана, настройте проветривание и задайте график отопления.
+
+![Two linked E1s in a living room. Both target 21 °C and show a room reading of 20.5 °C.](docs/images/linked-thermostats.png)
+
+## English
+
+[Setup and troubleshooting](docs/guide.en.md) · [Weekly schedule](docs/images/heating-schedule.png) · [Release notes](releases/v0.5.7.md)
+
+| In your room | What the integration does |
+| --- | --- |
+| One or more temperature sensors | Sends the average of valid readings to each valve. If all readings disappear, each E1 switches to its internal sensor after a configurable delay, five minutes by default. One valid reading switches it back. |
+| Several radiators | Lets you turn either dial to control the room. Sync target temperatures and heating modes independently. |
+| Up to five window sensors | Selects Away or turns heating off after a delay. Once **all** windows have stayed closed for the return delay, each valve resumes its previous mode and the appropriate temperature. |
+| Different hours each day | Schedules only the intervals you choose. Outside them, each E1 returns to its last manual setting. |
+| Dashboard | Finds related entities when you select a thermostat. The card controls presets, child lock, valve detection and the room schedule. |
+
+### Get started
+
+1. Pair the E1 with Zigbee2MQTT and enable MQTT discovery in Home Assistant. Each E1 needs its **Climate**, **Sensor** and **External temperature input** entities.
+2. Extract **`aqara-e1-0.5.7.zip`** from Releases into `/config/` and restart Home Assistant. The file `/config/custom_components/aqara_e1/manifest.json` should exist. To build the ZIP locally, run `python3 scripts/build.py`.
+3. Open **Settings → Devices & services → Add integration → Aqara E1**. Choose all the valves in one room, then the temperature and window sensors. Disable any older automations that send the same commands.
+4. Add **Aqara E1 Thermostat** to your dashboard. The card registers automatically. The interface supports English, Russian and Ukrainian.
+
+**Weekly schedule.** Leave the E1's built-in **Schedule** switch available and **off**. Select **Heat** and **Manual**. In the example below, Wednesday has two intervals, 10:00–14:00 at 21 °C and 18:00–20:00 at 23 °C. Turning a dial overrides the current interval.
+
+<details>
+<summary>View the schedule editor, Away confirmation and open-window state</summary>
+
+![Wednesday with two heating intervals and separate manual setpoints.](docs/images/heating-schedule.png)
+
+The card asks before pausing an enabled schedule when you choose Away or Auto.
+
+![Preset picker and Away confirmation for linked E1s.](docs/images/away-confirmation.png)
+
+Opening a window needs no confirmation. The red window and purple calendar show that ventilation has paused the schedule.
+
+![Two valves in Away during ventilation, with targets of 16 °C and 14 °C.](docs/images/ventilation.png)
+
+</details>
+
+## Русский
+
+[Настройка и диагностика](docs/guide.ru.md) · [Редактор графика](docs/images/heating-schedule-ru.png) · [Что нового](releases/v0.5.7.md)
+
+![Две термоголовки в гостиной. Задано 21 °C, в комнате 20,5 °C.](docs/images/linked-thermostats-ru.png)
+
+| В комнате | Как работает интеграция |
+| --- | --- |
+| Один или несколько датчиков температуры | Передаёт на каждую E1 среднее доступных показаний. Если пропали все, через пять минут включает встроенный датчик. Задержку можно изменить. При первом корректном показании сразу возвращает внешний датчик. |
+| Несколько радиаторов | Позволяет менять настройки всей комнаты ручкой любой E1. Синхронизацию температуры и режимов можно включать отдельно. |
+| До пяти датчиков окон | После задержки включает «Не дома» или отключает обогрев. Когда **все** окна закрыты в течение заданного времени, возвращает каждой E1 прежний режим и температуру с учётом графика. |
+| Разные планы на каждый день | Поддерживает заданную температуру только в выбранные часы. В остальное время каждая E1 возвращается к своей ручной настройке. |
+| Панель управления | Карточка сама находит связанные сущности. На ней можно менять режим, управлять блокировкой, проверкой клапана и графиком комнаты. |
+
+### Быстрый старт
+
+1. Подключите E1 к Zigbee2MQTT и включите обнаружение MQTT в Home Assistant. На каждой E1 нужны сущности **Climate**, **Sensor** и **External temperature input**.
+2. Распакуйте **`aqara-e1-0.5.7.zip`** из раздела Releases в `/config/` и перезапустите Home Assistant. Проверьте путь `/config/custom_components/aqara_e1/manifest.json`. Для самостоятельной сборки выполните `python3 scripts/build.py`.
+3. Откройте **Настройки → Устройства и службы → Добавить интеграцию → Aqara E1**. Выберите все батареи одной комнаты, затем датчики температуры и окон. Отключите старые автоматизации, которые отправляют те же команды.
+4. Добавьте на панель карточку **Aqara E1 Thermostat**. Она регистрируется автоматически. Интерфейс поддерживает русский, украинский и английский языки.
+
+**Недельный график.** Оставьте сущность встроенного переключателя **Schedule** доступной, а сам переключатель — **выключенным**. Включите обогрев и выберите «Вручную». В примере на среду с 10:00 до 14:00 задано 21 °C, с 18:00 до 20:00 — 23 °C. Поворот ручки меняет температуру до следующего интервала.
+
+<details>
+<summary>Посмотреть график, выбор режима и проветривание</summary>
+
+![Два интервала на среду и отдельная ручная температура каждой E1.](docs/images/heating-schedule-ru.png)
+
+Если график включён, при выборе «Не дома» или «Авто» карточка предупредит о паузе.
+
+![Выбор предустановки и подтверждение режима «Не дома».](docs/images/away-confirmation-ru.png)
+
+При проветривании подтверждение не требуется. Красное окно показывает открытый контакт, фиолетовый календарь — паузу графика.
+
+![Открыто окно. В режиме «Не дома» на батареях установлены 16 и 14 °C.](docs/images/ventilation-ru.png)
+
+</details>
+
+---
+
+Screenshots use sample data. На снимках тестовые данные. · [Build and release / Сборка и выпуск](RELEASING.md)

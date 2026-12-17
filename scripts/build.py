@@ -1,0 +1,100 @@
+"""Build the HA brand files and the installable Aqara E1 archive."""
+
+from base64 import b64decode
+from json import loads
+from os import environ
+from pathlib import Path
+from re import fullmatch
+from struct import unpack
+from xml.etree import ElementTree
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+ROOT = Path(__file__).resolve().parents[1]
+COMPONENT = ROOT / "custom_components" / "aqara_e1"
+
+
+def release_version() -> str:
+    """Use one version for GitLab, GitHub and Home Assistant."""
+    version = loads((COMPONENT / "manifest.json").read_text(encoding="utf-8"))[
+        "version"
+    ]
+    if not fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ValueError(f"Invalid manifest version: {version}")
+    git_ref = environ.get("GITHUB_REF", "")
+    tags = [environ.get("CI_COMMIT_TAG")]
+    if git_ref.startswith("refs/tags/"):
+        tags.append(git_ref.removeprefix("refs/tags/"))
+    if environ.get("GITHUB_REF_TYPE") == "tag":
+        tags.append(environ["GITHUB_REF_NAME"])
+    for tag in tags:
+        if tag and tag != f"v{version}":
+            raise ValueError(f"Release tag {tag} must match manifest v{version}")
+    return version
+
+
+def write_file(archive: ZipFile, name: str, data: bytes) -> None:
+    """Make archives independent of checkout dates, file modes and host OS."""
+    member = ZipInfo(name)
+    member.create_system = 3
+    member.external_attr = 0o100644 << 16
+    archive.writestr(member, data, compress_type=ZIP_DEFLATED)
+
+
+def build_brand() -> None:
+    """Extract the original PNGs from the self-contained repository artwork."""
+    brand = COMPONENT / "brand"
+    brand.mkdir(exist_ok=True)
+    for suffix, size in (("", 256), ("@2x", 512)):
+        artwork = ROOT / "assets" / f"aqara-e1{suffix}.svg"
+        image = ElementTree.parse(artwork).find("{http://www.w3.org/2000/svg}image")
+        if image is None:
+            raise ValueError(f"No embedded image in {artwork}")
+        uri = image.attrib["{http://www.w3.org/1999/xlink}href"]
+        raw = b64decode(uri.removeprefix("data:image/png;base64,"), validate=True)
+        if not raw.startswith(b"\x89PNG\r\n\x1a\n") or unpack(">II", raw[16:24]) != (
+            size,
+            size,
+        ):
+            raise ValueError(f"Expected a {size}px PNG in {artwork}")
+        # HA's high-DPI logo lookup does not fall back to icon@2x.png.
+        for name in ("icon", "logo"):
+            (brand / f"{name}{suffix}.png").write_bytes(raw)
+
+
+def component_files() -> dict[str, bytes]:
+    """Include the complete component and only the four generated brand images."""
+    build_brand()
+    files = {}
+    for glob in (
+        "*.py",
+        "*.json",
+        "translations/*.json",
+        "frontend/*.js",
+        "brand/*.png",
+    ):
+        for path in COMPONENT.glob(glob):
+            if path.parent.name == "brand" and not fullmatch(
+                r"(icon|logo)(@2x)?\.png", path.name
+            ):
+                raise ValueError(f"Unexpected brand file: {path}")
+            if path.is_symlink() or not path.resolve().is_relative_to(COMPONENT):
+                raise ValueError(f"Unexpected link: {path}")
+            files[path.relative_to(ROOT).as_posix()] = path.read_bytes()
+    return files
+
+
+def build() -> Path:
+    version = release_version()
+    target = ROOT / "dist" / f"aqara-e1-{version}.zip"
+    target.parent.mkdir(exist_ok=True)
+    with ZipFile(target, "w", compression=ZIP_DEFLATED) as archive:
+        for name, data in sorted(component_files().items()):
+            write_file(archive, name, data)
+    with ZipFile(target) as archive:
+        if bad_file := archive.testzip():
+            raise ValueError(f"Bad archive entry {bad_file}")
+    return target
+
+
+if __name__ == "__main__":
+    print(build())
