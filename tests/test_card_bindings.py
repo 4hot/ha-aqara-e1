@@ -6,7 +6,7 @@ from homeassistant.helpers.entity_registry import (
 )
 
 from custom_components.aqara_e1.const import DOMAIN
-from tests.test_mqtt import _commands, _setup_room
+from tests.test_mqtt import TOPIC, _commands, _respond, _setup_room
 from tests.test_panel import _week
 from tests.test_switch import _switch
 
@@ -149,6 +149,7 @@ async def test_removed_peer_drops_only_its_integration_switch(
     primary = _switch_id(registry, entry, FIRST)
     peer = _switch_id(registry, entry, SECOND)
     peer_uid = registry.async_get(peer).unique_id
+    _respond(hass, mqtt_mock, channel=TOPIC + "2", preset="auto", target=19.5)
     hass.config_entries.async_update_entry(
         entry, options={**entry.options, "extra_thermostats": []}
     )

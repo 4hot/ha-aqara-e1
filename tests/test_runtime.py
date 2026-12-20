@@ -7,14 +7,14 @@ from homeassistant.components import mqtt
 from homeassistant.core import State
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from pytest_homeassistant.common import (
+
+from custom_components.aqara_e1.const import DOMAIN
+from custom_components.aqara_e1.temperature import average
+from tests.ha import (
     MockConfigEntry,
     async_fire_time_changed,
     async_mock_service,
 )
-
-from custom_components.aqara_e1.const import DOMAIN
-from custom_components.aqara_e1.temperature import average
 
 CLIMATE = "climate.trv"
 SOURCE = "sensor.desk"
@@ -326,6 +326,9 @@ async def test_concurrent_window_and_probe_delays(hass, room):
     climate(hass, preset="away", temperature=5)
     hass.states.async_set(SOURCE, "21.4", CELSIUS)
     await advance(1)
+    assert calls["select_option"][-1].data["option"] == "internal"
+    hass.states.async_set("number.input", "unknown", CELSIUS)
+    await advance(1)
     assert calls["select_option"][-1].data["option"] == "external"
     assert not calls["set_temperature"]
     await advance(1200, 0, "off")
@@ -341,3 +344,139 @@ async def test_unavailable_broker_during_outage(hass, room):
     async_dispatcher_send(hass, mqtt.MQTT_CONNECTION_STATE, True)
     await advance(1)
     assert [c.data["option"] for c in calls["select_option"]] == ["internal"]
+
+
+async def test_write_failures_fallback_with_cooldown_and_reprobe(hass, room):
+    """Failed number writes cannot strand a valve on a stale external reading."""
+    entry, calls, advance = room
+    feed = entry.runtime_data.controllers[CLIMATE].feed
+    failed = async_mock_service(
+        hass, "number", "set_value", raise_exception=HomeAssistantError("write failed")
+    )
+    modes = calls["select_option"]
+    hass.states.async_set(SOURCE, "21", CELSIUS)
+    await advance(60)
+    deadline = feed.fallback_at
+    assert feed.status == "write_error"
+    assert deadline is not None
+    assert len(failed) == 1
+    hass.states.async_set(SOURCE, "21.4", CELSIUS)
+    await advance(59)
+    assert len(failed) == 1
+    await advance(1)
+    assert len(failed) == 2
+    assert feed.fallback_at == deadline
+    await advance(239)
+    assert not modes
+    await advance(1)
+    assert [c.data["option"] for c in modes] == ["internal"]
+    hass.states.async_set("select.source", "internal")
+    await advance(240)
+    assert len(modes) == 1
+    await advance(60)
+    assert modes[-1].data["option"] == "external"
+    hass.states.async_set("select.source", "external")
+    await advance(1)
+    assert [c.data["option"] for c in modes] == ["internal", "external", "internal"]
+    hass.states.async_set("select.source", "internal")
+    recovered = async_mock_service(hass, "number", "set_value")
+    await advance(300)
+    assert modes[-1].data["option"] == "external"
+    hass.states.async_set("select.source", "external")
+    await advance(1)
+    assert [call.data["value"] for call in recovered] == [21.4]
+    assert feed.status == "sent"
+    assert feed.fallback_at is None
+
+
+async def test_overlapping_outages_preserve_deadline(hass, room):
+    entry, calls, advance = room
+    feed = entry.runtime_data.controllers[CLIMATE].feed
+    hass.states.async_set(SOURCE, "unknown", CELSIUS)
+    await advance(100)
+    deadline = feed.fallback_at
+    hass.states.async_set("number.input", "unavailable")
+    await advance(100)
+    hass.states.async_set(SOURCE, "21.2", CELSIUS)
+    await advance(99)
+    assert feed.fallback_at == deadline
+    assert not calls["select_option"]
+    await advance(1)
+    assert [c.data["option"] for c in calls["select_option"]] == ["internal"]
+    hass.states.async_set("select.source", "unavailable")
+    await advance(300)
+    assert len(calls["select_option"]) == 1
+    assert feed.status == "selector_unavailable"
+    hass.states.async_set("select.source", "internal")
+    await advance(300)
+    assert len(calls["select_option"]) == 1
+    hass.states.async_set("number.input", "unknown", CELSIUS)
+    await advance(1)
+    assert calls["select_option"][-1].data["option"] == "external"
+
+
+@pytest.mark.parametrize("service_error", [True, False])
+async def test_external_reversal_must_be_confirmed_or_fall_back(
+    hass, room, service_error
+):
+    """A cached external state cannot confirm the reversal of a pending internal."""
+    entry, calls, advance = room
+    feed = entry.runtime_data.controllers[CLIMATE].feed
+    hass.states.async_set(SOURCE, "unavailable", CELSIUS)
+    await advance(300)
+    assert [c.data["option"] for c in calls["select_option"]] == ["internal"]
+    calls["set_value"].clear()
+
+    commands = async_mock_service(
+        hass,
+        "select",
+        "select_option",
+        raise_exception=HomeAssistantError("busy") if service_error else None,
+    )
+    hass.states.async_set(SOURCE, "20.8", CELSIUS)
+    await advance(59)
+    assert [c.data["option"] for c in commands] == ["external"]
+    assert feed.status == ("selector_error" if service_error else "selecting_external")
+    await advance(240)
+    assert [c.data["option"] for c in commands] == ["external", "external"]
+    assert not calls["set_value"]
+    recovered = async_mock_service(hass, "select", "select_option")
+    await advance(1)
+    assert [c.data["option"] for c in recovered] == ["internal"]
+    assert feed.status == (
+        "selector_error" if service_error else "selector_unconfirmed"
+    )
+    hass.states.async_set("select.source", "internal")
+    await advance(240)
+    assert len(recovered) == 1
+    await advance(60)
+    assert [c.data["option"] for c in recovered] == ["internal", "external"]
+    assert not calls["set_value"]
+    hass.states.async_set("select.source", "external")
+    await advance(1)
+    assert [c.data["value"] for c in calls["set_value"]] == [20.8]
+    assert feed.status == "sent"
+    assert feed.fallback_at is None
+
+
+@pytest.mark.parametrize("old_write_failed", [True, False])
+async def test_reconnect_during_write_requires_fresh_send(hass, room, old_write_failed):
+    entry, _, advance = room
+    feed = entry.runtime_data.controllers[CLIMATE].feed
+    writes = []
+
+    async def publish(call):
+        writes.append(call.data["value"])
+        if len(writes) == 1:
+            # Both connection callbacks run before the previous service returns.
+            entry.runtime_data._connection(False)
+            entry.runtime_data._connection(True)
+            if old_write_failed:
+                raise TimeoutError
+
+    hass.services.async_register("number", "set_value", publish)
+    hass.states.async_set(SOURCE, "22.3", CELSIUS)
+    await advance(60)
+    assert writes == [22.3, 22.3]
+    assert feed.status == "sent"
+    assert feed.fallback_at is None

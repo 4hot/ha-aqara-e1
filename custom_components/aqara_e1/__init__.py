@@ -32,6 +32,7 @@ from .const import (
     DOMAIN,
 )
 from .panel import async_setup_panel
+from .removal import async_release
 from .schedule import (
     ValveSchedule,
     async_disable_programs,
@@ -39,11 +40,10 @@ from .schedule import (
     native_state,
     native_switch,
     next_boundary,
-    schedule_store,
 )
 from .sync import RoomSync
 from .temperature import RoomTemperature, TemperatureFeed
-from .windows import Ventilation, snapshot_store
+from .windows import Ventilation
 
 _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.SENSOR, Platform.SWITCH]
@@ -153,6 +153,9 @@ class E1Controller(DataUpdateCoordinator):
                         _LOGGER.warning(
                             "Temperature feed for %s: %s", self.windows.climate, err
                         )
+                    finally:
+                        if not room.stopped:
+                            room._schedule_deadline()
             self.async_update_listeners()
 
 
@@ -297,6 +300,29 @@ class Room:
         self.stopped = True
         if self._cancel_deadline:
             self._cancel_deadline()
+            self._cancel_deadline = None
+
+    async def async_release_removed(self) -> None:
+        """Only release dropped members. Renaming or reordering keeps ownership."""
+        members = {
+            extra[CONF_UNIQUE_ID]
+            for extra in self._entry.options.get(CONF_EXTRA_THERMOSTATS, [])
+        }
+
+        async def release(extra):
+            valve = self.controllers[extra[CONF_CLIMATE]]
+            async with valve._lock:
+                await async_release(
+                    self.hass, valve.key, extra, extra[CONF_UNIQUE_ID], self._contacts
+                )
+
+        await asyncio.gather(
+            *(
+                release(extra)
+                for extra in self._applied_options.get(CONF_EXTRA_THERMOSTATS, [])
+                if extra[CONF_UNIQUE_ID] not in members
+            )
+        )
 
     @callback
     def _connection(self, connected: bool) -> None:
@@ -374,6 +400,7 @@ class Room:
         now = dt_util.utcnow()
         deadlines = [
             self.temperature.fallback_at,
+            *(v.feed.fallback_at for v in self.controllers.values()),
             next_boundary(now)
             if self._entry.options.get(CONF_SCHEDULE, {}).get("enabled")
             else None,
@@ -454,11 +481,24 @@ async def _reload(hass: HomeAssistant, entry: E1Entry) -> None:
 
 async def async_unload_entry(hass: HomeAssistant, entry: E1Entry) -> bool:
     """Cancel listeners and timers while retaining active ventilation cycles."""
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
+    entry.runtime_data._stop()
+    await entry.runtime_data.async_release_removed()
+    return True
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: E1Entry) -> None:
-    """Forget saved snapshots on permanent removal only."""
-    for key, _ in _members(entry):
-        await snapshot_store(hass, key).async_remove()
-        await schedule_store(hass, key).async_remove()
+    """HA already unloaded the room and discarded its runtime data."""
+    await asyncio.gather(
+        *(
+            async_release(
+                hass,
+                key,
+                controls,
+                controls.get(CONF_UNIQUE_ID, entry.unique_id),
+                entry.options.get(CONF_WINDOWS, []),
+            )
+            for key, controls in _members(entry)
+        )
+    )

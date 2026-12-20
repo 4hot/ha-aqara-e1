@@ -5,10 +5,10 @@ from unittest.mock import Mock, patch
 import pytest
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.helpers.entity_registry import RegistryEntryDisabler
-from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.aqara_e1.config_flow import group_title
 from custom_components.aqara_e1.const import DOMAIN
+from tests.ha import MockConfigEntry
 
 PRIMARY = "climate.radiator"
 EXTRA = "climate.radiator2"
@@ -113,6 +113,7 @@ async def test_wizard_and_options(hass, e1):
     assert temperature["step_id"] == "temperature"
     assert [k.schema for k in temperature["data_schema"].schema] == [
         "temperature_sensors",
+        "temperature_mode",
         "fallback_delay",
     ]
     windows = await flow.async_configure(step["flow_id"], TEMPERATURE)
@@ -141,6 +142,7 @@ async def test_wizard_and_options(hass, e1):
     }
     assert entry.options == {
         **TEMPERATURE,
+        "temperature_mode": "average",
         "extra_thermostats": [],
         "fallback_delay": 5,
         "sync_temperature": False,
@@ -158,6 +160,7 @@ async def test_wizard_and_options(hass, e1):
     options = hass.config_entries.options
     update = {
         "temperature_sensors": ["sensor.desk", "sensor.bed"],
+        "temperature_mode": "priority",
         "extra_thermostats": [],
         "fallback_delay": 12,
         "sync_temperature": True,
@@ -169,7 +172,7 @@ async def test_wizard_and_options(hass, e1):
     }
     for name, keys in (
         ("thermostats", ["extra_thermostats", "sync_temperature", "sync_mode"]),
-        ("temperature", ["temperature_sensors", "fallback_delay"]),
+        ("temperature", ["temperature_sensors", "temperature_mode", "fallback_delay"]),
         ("ventilation", ["windows", "action", "open_delay", "close_delay"]),
     ):
         step = await section(hass, entry, name)
@@ -179,6 +182,48 @@ async def test_wizard_and_options(hass, e1):
         )
         assert result["type"] is FlowResultType.CREATE_ENTRY
     assert entry.options == update
+
+
+async def test_ordered_backups(hass, e1):
+    """Reordering the native HA picker must persist through setup and editing."""
+    flow = hass.config_entries.flow
+    step = await start(hass)
+    form = await flow.async_configure(step["flow_id"], CLIMATE)
+    ordered = ["sensor.desk", "sensor.bed"]
+    inputs = {"temperature_mode": "priority", "temperature_sensors": ordered}
+    for edit in (False, True):
+        fields = {k.schema: v.config for k, v in form["data_schema"].schema.items()}
+        assert fields["temperature_sensors"]["multiple"]
+        assert fields["temperature_sensors"]["reorder"]
+        assert fields["temperature_mode"]["options"] == ["average", "priority"]
+        assert fields["temperature_mode"]["mode"] == "list"
+        assert fields["temperature_mode"]["translation_key"] == "temperature_mode"
+        with pytest.raises(InvalidData):
+            await flow.async_configure(
+                form["flow_id"], {**inputs, "temperature_mode": "invalid"}
+            )
+        if edit:
+            assert form["description_placeholders"]["sensor_order"] == (
+                "1. `sensor.desk`\n2. `sensor.bed`"
+            )
+            result = await flow.async_configure(
+                form["flow_id"], {**inputs, "temperature_sensors": ordered[::-1]}
+            )
+            assert result["type"] is FlowResultType.CREATE_ENTRY
+        else:
+            await flow.async_configure(form["flow_id"], inputs)
+            with patch.object(hass.config_entries, "async_setup", return_value=True):
+                result = await flow.async_configure(form["flow_id"], {})
+                await hass.async_block_till_done()
+            entry = result["result"]
+            flow = hass.config_entries.options
+            form = await section(hass, entry, "temperature")
+    assert entry.options["temperature_mode"] == "priority"
+    assert entry.options["temperature_sensors"] == ordered[::-1]
+    saved = await section(hass, entry, "temperature")
+    assert saved["description_placeholders"]["sensor_order"] == (
+        "1. `sensor.bed`\n2. `sensor.desk`"
+    )
 
 
 async def test_room_validation(hass, e1, entity_registry):
@@ -449,7 +494,12 @@ async def test_schedule_editor_link_and_concurrent_changes(hass, e1):
         temperature["flow_id"], {**TEMPERATURE, "fallback_delay": 4}
     )
     assert result["type"] == FlowResultType.CREATE_ENTRY
-    assert entry.options == {**TEMPERATURE, "schedule": schedule, "fallback_delay": 4}
+    assert entry.options == {
+        **TEMPERATURE,
+        "schedule": schedule,
+        "temperature_mode": "average",
+        "fallback_delay": 4,
+    }
     stale = await section(hass, entry, "temperature")
     hass.config_entries.async_update_entry(
         entry, options={**entry.options, "fallback_delay": 8}

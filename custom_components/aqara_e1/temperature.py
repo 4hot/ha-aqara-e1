@@ -11,12 +11,14 @@ from homeassistant.const import (
     UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant, State
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .const import (
     CONF_FALLBACK_DELAY,
     CONF_NUMBER,
     CONF_SELECT,
+    CONF_TEMPERATURE_MODE,
     CONF_TEMPERATURES,
     DEFAULT_FALLBACK_DELAY,
 )
@@ -26,9 +28,8 @@ MIN_INTERVAL = timedelta(minutes=1)
 REFRESH_INTERVAL = timedelta(minutes=5)
 
 
-def average(states: Iterable[State | None]) -> tuple[float | None, int]:
-    """Average actual, in-range readings, rounding only the final value."""
-    readings = []
+def _readings(states: Iterable[State | None]) -> Iterable[tuple[str, float]]:
+    """Keep the configured order, skipping unusable or restored values."""
     for state in states:
         if state is None or state.attributes.get("restored"):
             continue
@@ -41,7 +42,12 @@ def average(states: Iterable[State | None]) -> tuple[float | None, int]:
             continue
         value = TemperatureConverter.converter_factory(unit, CELSIUS)(value)
         if 0 <= value <= 55:
-            readings.append(value)
+            yield state.entity_id, value
+
+
+def average(states: Iterable[State | None]) -> tuple[float | None, int]:
+    """Average actual, in-range readings, rounding only the final value."""
+    readings = [value for _, value in _readings(states)]
     if not readings:
         return None, 0
     return round(fmean(readings), 1), len(readings)
@@ -52,6 +58,8 @@ class RoomTemperature:
 
     def __init__(self, entry: ConfigEntry) -> None:
         self.sources = entry.options[CONF_TEMPERATURES]
+        self.mode = entry.options.get(CONF_TEMPERATURE_MODE, "average")
+        self.active_source: str | None = None
         self.delay = timedelta(
             minutes=entry.options.get(CONF_FALLBACK_DELAY, DEFAULT_FALLBACK_DELAY)
         )
@@ -70,7 +78,14 @@ class RoomTemperature:
         self._calculate(now)
 
     def _calculate(self, now: datetime) -> None:
-        self.mean, self.count = average(self._states.values())
+        if self.mode == "priority":
+            # Updating an existing dict key does not change the setup order.
+            readings = list(_readings(self._states.values()))
+            self.count = len(readings)
+            self.active_source = readings[0][0] if readings else None
+            self.mean = round(readings[0][1], 1) if readings else None
+        else:
+            self.mean, self.count = average(self._states.values())
         if self.mean is not None:
             self.fallback_at = None
         elif self.fallback_at is None:
@@ -91,14 +106,33 @@ class TemperatureFeed:
         self._retry_at: datetime | None = None
         self._sent_at: datetime | None = None
         self._sent: float | None = None
+        self._sent_source: str | None = None
+        self._input_deadline: datetime | None = None
+        self._retry_write_at: datetime | None = None
+        self._probe_at: datetime | None = None
+        self._session = 0
+        self.status = "disconnected"
+
+    @property
+    def fallback_at(self) -> datetime | None:
+        """A continuous outage may start with lost readings or a broken input."""
+        return self._input_deadline or self.room.fallback_at
 
     def reset(self) -> None:
         """Re-evaluate immediately when the broker or selector becomes available."""
+        self._session += 1
         self._requested = self._retry_at = self._sent_at = None
+        self._retry_write_at = self._probe_at = None
+        self.status = "disconnected"
 
     def acknowledge(self, state: State | None) -> bool:
         """Only a report after the command can acknowledge a pending selection."""
-        if self._requested and state and state.state == self._requested:
+        if (
+            self._requested
+            and state
+            and state.state == self._requested
+            and not state.attributes.get("restored")
+        ):
             self._requested = None
             return True
         return False
@@ -108,18 +142,49 @@ class TemperatureFeed:
         # direction (in particular, recovery) always takes effect immediately.
         if self._requested == mode and self._retry_at and now < self._retry_at:
             return
+        if mode == "external":
+            # A select service returning does not prove a new device report.
+            if self._requested != mode and self._retry_write_at is None:
+                self._input_deadline = now + self.room.delay
+            self.status = "selecting_external"
         self._requested = mode
         self._retry_at = now + MIN_INTERVAL
-        await self.hass.services.async_call(
-            "select",
-            "select_option",
-            {"option": mode},
-            target={"entity_id": self.select},
-            blocking=True,
-        )
+        session = self._session
+        try:
+            await self.hass.services.async_call(
+                "select",
+                "select_option",
+                {"option": mode},
+                target={"entity_id": self.select},
+                blocking=True,
+            )
+        except (HomeAssistantError, TimeoutError):
+            if session == self._session:
+                self.status = "selector_error"
+            raise
+
+    def _input_failed(self, now: datetime, reason: str) -> None:
+        self.status = reason
+        self._sent_at = None
+        self._input_deadline = self.fallback_at or now + self.room.delay
+
+    async def _fallback(self, source: State, now: datetime) -> None:
+        self._sent_at = None
+        if self.fallback_at is None or now < self.fallback_at:
+            return
+        if source.state != "internal" or self._requested == "external":
+            await self._select_mode("internal", now)
+        else:
+            self._requested = None
+
+    async def _cool_down(self, source: State, now: datetime) -> None:
+        """Switch back and wait before another external probe after a failure."""
+        self._probe_at = now + REFRESH_INTERVAL
+        self._retry_write_at = None
+        await self._fallback(source, now)
 
     async def async_update(self, now: datetime) -> None:
-        """Use the internal probe after a sustained outage and recover on one reading."""
+        """A healthy room reading alone does not make this valve writable."""
         source = self.hass.states.get(self.select)
         if (
             not source
@@ -127,19 +192,46 @@ class TemperatureFeed:
             or source.attributes.get("restored")
         ):
             self.reset()
+            self._input_failed(now, "selector_unavailable")
+            return
+
+        # Z2M's write-only number often stays 'unknown' after a successful write.
+        # Check it before requesting external, including when a source recovers.
+        number = self.hass.states.get(self.number)
+        if (
+            not number
+            or number.state == STATE_UNAVAILABLE
+            or number.attributes.get("restored")
+            or number.attributes.get(ATTR_UNIT_OF_MEASUREMENT, CELSIUS)
+            not in TemperatureConverter.VALID_UNITS
+        ):
+            self._retry_write_at = self._probe_at = None
+            self._input_failed(now, "input_unavailable")
+            await self._fallback(source, now)
             return
 
         mean = self.room.mean
         if mean is None:
-            self._sent_at = None
-            if self.room.fallback_at is None or now < self.room.fallback_at:
-                return
-            # The write-only external number may itself be unavailable.
-            if source.state != "internal":
-                await self._select_mode("internal", now)
-            else:
-                self._requested = None
+            if self._probe_at is None and self._retry_write_at is None:
+                self.status = "no_reading"
+            await self._fallback(source, now)
             return
+
+        # Service failures and missing acknowledgments lack a reliable recovery
+        # event. Probe periodically instead of flipping modes every minute.
+        if self._probe_at and now < self._probe_at:
+            await self._fallback(source, now)
+            return
+        if self._retry_write_at or self._requested == "external":
+            if self._input_deadline and now >= self._input_deadline:
+                if self._requested == "external" and self.status != "selector_error":
+                    self.status = "selector_unconfirmed"
+                await self._cool_down(source, now)
+                return
+            if self._retry_write_at and now < self._retry_write_at:
+                return
+        else:
+            self._input_deadline = None
 
         if source.state != "external" or self._requested is not None:
             # If internal is still in flight, supersede it even when HA still
@@ -147,16 +239,9 @@ class TemperatureFeed:
             self._sent_at = None
             await self._select_mode("external", now)
             return
-        # Z2M's write-only number often stays 'unknown' even after a successful write.
-        number = self.hass.states.get(self.number)
-        if (
-            not number
-            or number.state == STATE_UNAVAILABLE
-            or number.attributes.get("restored")
-        ):
-            self._sent_at = None
-            return
-        if self._sent_at is not None:
+
+        active = self.room.active_source
+        if self._sent_at is not None and active == self._sent_source:
             interval = MIN_INTERVAL if mean != self._sent else REFRESH_INTERVAL
             if now - self._sent_at < interval:
                 return
@@ -164,11 +249,28 @@ class TemperatureFeed:
         # HA converts this displayed unit back to the native MQTT unit (°C).
         unit = number.attributes.get(ATTR_UNIT_OF_MEASUREMENT, CELSIUS)
         value = TemperatureConverter.converter_factory(CELSIUS, unit)(mean)
-        await self.hass.services.async_call(
-            "number",
-            "set_value",
-            {"value": value},
-            target={"entity_id": self.number},
-            blocking=True,
-        )
-        self._sent, self._sent_at = mean, now
+        session = self._session
+        try:
+            await self.hass.services.async_call(
+                "number",
+                "set_value",
+                {"value": value},
+                target={"entity_id": self.number},
+                blocking=True,
+            )
+        except (HomeAssistantError, TimeoutError):
+            if session != self._session:
+                raise
+            self._input_failed(now, "write_error")
+            self._retry_write_at = now + MIN_INTERVAL
+            if self._probe_at is not None:
+                self._input_deadline = now
+                await self._cool_down(source, now)
+            raise
+        # A late result from an old broker connection cannot suppress a resend.
+        if session != self._session:
+            return
+        # The service accepted the write. A Zigbee delivery ACK isn't exposed.
+        self.status = "sent"
+        self._input_deadline = self._retry_write_at = self._probe_at = None
+        self._sent, self._sent_at, self._sent_source = mean, now, active

@@ -83,7 +83,13 @@ async def test_localized_menu_and_fields(hass, lang, labels):
     }
     assert options["temperature"]["data"].keys() == {
         "temperature_sensors",
+        "temperature_mode",
         "fallback_delay",
+    }
+    assert "{sensor_order}" in options["temperature"]["description"]
+    assert localized["selector"]["temperature_mode"]["options"].keys() == {
+        "average",
+        "priority",
     }
     assert options["ventilation"]["data"].keys() == {
         "windows",

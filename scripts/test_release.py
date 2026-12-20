@@ -2,6 +2,7 @@
 
 import os
 import unittest
+from json import loads
 from unittest.mock import patch
 
 from build import ROOT, component_files, release_version
@@ -14,6 +15,19 @@ class ReleaseTests(unittest.TestCase):
 
     def test_release_notes_and_download_names(self):
         self.assertEqual(verify_docs(self.version).stem, f"v{self.version}")
+
+    def test_hacs_minimum_matches_oldest_exported_test_environment(self):
+        files = public_files(component_files())
+        pins = [
+            line.removeprefix("homeassistant==")
+            for name, data in files.items()
+            if name.startswith("requirements-test") and name.endswith(".txt")
+            for line in data.decode().splitlines()
+            if line.startswith("homeassistant==")
+        ]
+        self.assertGreaterEqual(len(pins), 2)
+        oldest = min(pins, key=lambda version: tuple(map(int, version.split("."))))
+        self.assertEqual(loads(files["hacs.json"])["homeassistant"], oldest)
 
     def test_public_export_keeps_license_and_github_validation(self):
         component = component_files()

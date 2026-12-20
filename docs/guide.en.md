@@ -2,7 +2,7 @@
 
 # Aqara E1 for Home Assistant
 
-**User guide · Version 0.5.8** · [MIT license](../LICENSE)
+**User guide · Version 0.5.9** · [MIT license](../LICENSE)
 
 Control one or more [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqtt.io/devices/SRTS-A01.html) devices through Zigbee2MQTT. Create one integration entry per room. Its thermostats share temperature sensors, window contacts and a weekly heating schedule. You can also link their target temperatures, heating modes or both. The setup wizard handles this without YAML or separate automations.
 
@@ -24,7 +24,7 @@ Control one or more [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee
 
 ## Installation
 
-Set up MQTT and Zigbee2MQTT, pair each E1 and check that Home Assistant has discovered it. Enable these MQTT entities for each thermostat.
+Use Home Assistant Core **2026.10.4 or later**. Set up MQTT and Zigbee2MQTT, pair each E1 and check that Home Assistant has discovered it. Enable these MQTT entities for each thermostat.
 
 | Entity | Purpose |
 | --- | --- |
@@ -49,7 +49,7 @@ If you upgraded Home Assistant from a version that used HACS, Marketplace migrat
 
 ### Install with HACS
 
-On Home Assistant versions before 2026.11, use HACS with a custom repository.
+On Home Assistant 2026.10 starting at 2026.10.4, use HACS with a custom repository.
 
 1. Open **HACS → ⋮ → Custom repositories**.
 2. Enter `https://github.com/4hot/ha-aqara-e1`, choose **Integration** and select **Add**.
@@ -58,7 +58,7 @@ On Home Assistant versions before 2026.11, use HACS with a custom repository.
 
 ### Manual installation
 
-1. Download [`aqara-e1-0.5.8.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.8/aqara-e1-0.5.8.zip) from **Releases**. To build it yourself, run `python3 scripts/build.py` from the project root. The build extracts the Home Assistant icons from `assets` and writes the ZIP to `dist/`.
+1. Download [`aqara-e1-0.5.9.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.9/aqara-e1-0.5.9.zip) from **Releases**. To build it yourself, run `python3 scripts/build.py` from the project root. The build extracts the Home Assistant icons from `assets` and writes the ZIP to `dist/`.
 2. Extract the ZIP into your Home Assistant configuration directory. Check that the manifest is at `/config/custom_components/aqara_e1/manifest.json` if your configuration directory is `/config/`.
 3. Restart Home Assistant and [set up a room](#set-up-a-room).
 
@@ -69,7 +69,7 @@ Close the windows and let any existing ventilation cycle finish. Disable old aut
 Go to **Settings → Devices & services → Add integration → Aqara E1**. The wizard uses the language of your Home Assistant profile. English, Russian and Ukrainian are available.
 
 1. **Select thermostats**. Select all the E1s in this room at once. The first is the primary thermostat. Enable either or both [synchronization options](#thermostat-synchronization) if needed.
-2. **Temperature**. Choose the room sensors and how long to wait before using the internal sensors if all external readings are lost.
+2. **Temperature**. Select the room sensors, choose averaging or ordered backups, then set the delay before switching to the built-in sensor.
 3. **Ventilation**. Choose the window contacts, action and delays. Select **Save room**.
 4. **Heating schedule**. Select **Open the weekly schedule editor** or finish setup with the schedule off. You can come back to this step later.
 
@@ -80,6 +80,7 @@ Use a separate entry for each room. An E1 can belong to only one entry at a time
 | Sync target temperature | Let any E1 set the target for the room | Off |
 | Sync heating mode and preset | Share heating on/off and Manual, Away or Auto | Off |
 | Room temperature sensors | One or more `sensor` entities with the `temperature` device class | Select at least one |
+| Temperature source | Average temperature or backup sensors in priority order | Average temperature |
 | Delay before switching to the internal sensor | 1–60 minutes | 5 minutes |
 | Window sensors | Up to five `binary_sensor` entities. The `on` state must mean open. Door contacts work too | Leave empty to disable |
 | Action when a window stays open | **Set Away preset** or **Turn off heating** | Set Away preset |
@@ -122,7 +123,7 @@ Hover over an icon or focus it with **Tab** to read its tooltip. A switch update
 | --- | --- |
 | White dial | While heating is on, drag the rim with a mouse or finger to change the target. You can also use the arrow keys |
 | Center of the display | The large digits show the target. Tap to see the room temperature, selected sensor, ventilation and synchronization settings |
-| Temperature above the icons | The integration's **External temperature** entity shows one sensor reading or the average of available readings. A dash means no valid reading |
+| Temperature above the icons | The integration's **External temperature** entity shows the reading from the selected sensor or the average of valid readings. A dash means no valid reading |
 | Power | Switch between `heat` and `off`. With mode synchronization enabled, the other thermostats follow |
 | Battery | The fill shows the remaining charge. Green means above 50%, yellow means 21–50%, flashing red means 20% or less, and gray means unavailable. Red stays steady with reduced motion enabled. Tap for the exact value |
 | Lock | Toggle the child lock on this E1 |
@@ -224,14 +225,24 @@ For manual preset changes, the integration keeps the previous target in memory. 
 
 ## Room temperature
 
-One sensor supplies its reading directly. With multiple sensors, the integration averages all valid readings and rounds the result to 0.1 °C. For example, 20 °C and 21 °C give 20.5 °C. Readings in °F or K are converted to °C. Missing entities, nonnumeric values, `unknown`, `unavailable` and temperatures outside the E1's 0–55 °C input range are excluded.
+Open **Configure → Temperature**. The first setup wizard offers the same choices. Both modes use the same list and round the final value to 0.1 °C.
+
+- **Average temperature** is the default for new and existing rooms. Sensors at 20 °C and 21 °C produce 20.5 °C.
+- **Backup sensors in priority order** uses the first valid reading. Drag the handles to set the order, then save. The numbered list at the top shows the saved order when you reopen the form. A backup takes over immediately if the primary becomes unavailable. Any higher-priority sensor takes over again as soon as its reading is valid.
+
+| Ordered sensors | All online | 1 offline | 1 and 2 offline | 1 recovers |
+| --- | --- | --- | --- | --- |
+| 1. Desk 20 °C, 2. Sofa 21 °C, 3. Shelf 22 °C | 20 °C | 21 °C | 22 °C | 20 °C |
+
+The delay applies only to falling back to the internal probe. Readings in °F or K are converted to °C. Missing entities, nonnumeric values, `unknown`, `unavailable` and temperatures outside the E1's 0–55 °C input range are excluded.
 
 ### Sensor fallback
 
 | Sensor availability | What happens in the room |
 | --- | --- |
 | At least one valid reading | Each E1 receives the current room temperature in `external` mode |
-| All readings lost | Transmission pauses and one timer starts for the room |
+| All readings lost | Transmission pauses and the room timer starts |
+| One E1 loses its input or writes repeatedly fail | Only this E1 starts a fallback timer. Other valves still receive readings |
 | A reading returns before the delay expires | The timer is canceled and transmission resumes |
 | No valid readings throughout the delay | The integration requests `internal` on every E1. Each radiator uses its own sensor |
 | A reading returns after fallback | The integration immediately requests `external` on each E1 and sends the current reading as each one confirms |
@@ -246,7 +257,18 @@ The integration locates the associated MQTT entities by their Zigbee2MQTT identi
 2. It calls `number.set_value` separately to send the room temperature through the MQTT Discovery entity.
 3. Normal changes are sent at most once per minute. The first reading after switching back to external mode bypasses that delay. A stable reading is refreshed about every five minutes. Reconnecting to MQTT triggers a fresh update.
 
-On each E1 device page, **External temperature** shows the calculated room reading. Its attributes include `available_sources` (number of valid readings), `sensor_mode` (selected sensor) and `fallback_at` (planned fallback time in UTC).
+On each E1 device page, **External temperature** shows the calculated room reading. Check these attributes to diagnose a single thermostat.
+
+| Attribute | Meaning |
+| --- | --- |
+| `temperature_mode`, `available_sources` | Selection method and number of valid readings |
+| `active_source`, `active_source_index` | Selected entity and position starting at 1 in backup mode. Empty for averaging or no valid readings |
+| `sensor_mode`, `fallback_at` | E1 sensor selection and planned fallback time in UTC |
+| `feed_status` | Per-device status. `sent` means Home Assistant accepted the write. Zigbee delivery still needs separate confirmation |
+
+When `feed_status` shows `no_reading`, check the room sensors. For `input_unavailable` or `write_error`, check the affected E1's **External temperature input**. For `selector_unavailable`, `selector_error` or `selector_unconfirmed`, check its **Sensor** selector and connectivity. The `selecting_external` state means the integration is waiting for a report from this E1. If all devices show `disconnected`, check the broker.
+
+The integration retries when the input becomes available again. After falling back because of persistent service errors or missing confirmation, it waits five minutes before trying external mode again.
 
 The input `number` entity can remain `unknown` because Zigbee2MQTT may not report the written value. To verify delivery, listen to `zigbee2mqtt/<name>/set/#` using your MQTT prefix and the E1's friendly name. Look for messages on `zigbee2mqtt/<name>/set/sensor` and `zigbee2mqtt/<name>/set/external_temperature_input`.
 
@@ -269,19 +291,19 @@ Restoration may overwrite manual changes made during a ventilation cycle. Wait f
 
 ## Upgrades
 
-To upgrade from **0.1.0–0.5.7**, use the method that manages your current installation.
+To upgrade from **0.1.0–0.5.8**, use the method that manages your current installation.
 
 - **Marketplace**. Open **Settings → Updates** and install the Aqara E1 update.
 - **HACS**. On earlier Home Assistant versions, install the update in HACS.
-- **Manual**. Extract [`aqara-e1-0.5.8.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.8/aqara-e1-0.5.8.zip) into your Home Assistant configuration directory, replacing the integration files.
+- **Manual**. Extract [`aqara-e1-0.5.9.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.9/aqara-e1-0.5.9.zip) into your Home Assistant configuration directory, replacing the integration files.
 
-Check that `custom_components/aqara_e1/` contains `away.py`, `switch.py`, `frontend/card.js`, `frontend/editor.js` and all three language files under `translations/`. Restart Home Assistant and refresh the dashboard with **Ctrl+F5**.
+Check that `custom_components/aqara_e1/` contains `away.py`, `removal.py`, `switch.py`, `frontend/card.js`, `frontend/editor.js` and all three language files under `translations/`. Restart Home Assistant and refresh the dashboard with **Ctrl+F5**.
 
 Existing room entries, sensors, synchronization settings, schedules and intervals are preserved.
 
 - Upgrading from 0.1.0 sets the internal sensor fallback delay to 5 minutes. Upgrades from 0.2.0 or later retain your chosen delay.
 - When upgrading from 0.5.0, the formerly ungrouped schedule switch moves to the primary E1 and retains its entity ID. Each additional E1 gets a switch for the same schedule. Existing cards and automations can keep using the original entity.
-- The `brand` directory includes two icon sizes. Home Assistant Core 2026.12.2 loads them locally in both light and dark themes.
+- The `brand` directory includes two icon sizes. All three tested Core versions serve local integration icons in light and dark themes. Marketplace also serves them in Core 2026.11 and later.
 
 ### Combine or remove thermostats
 
@@ -289,11 +311,13 @@ Separate entries stay independent after an upgrade. To combine them, let any ven
 
 In the first room, open **Select thermostats → Additional thermostats** and add the second E1. If the room schedule is active, the new device's built-in **Schedule** must be available and off. Otherwise, disable the room schedule in the editor before adding the E1.
 
-To remove an additional E1, wait for restoration to finish, then deselect it under **Additional thermostats**. Arrange another source of external readings or switch that E1 to `internal`.
+To remove an additional E1, wait for restoration to finish, then deselect it under **Additional thermostats**. The integration requests `internal` on the removed E1. Other room members keep their own configuration.
+
+On permanent room deletion the integration checks each device identity and requests the built-in sensor. It restores saved settings only when the temporary change is still identifiable and the window contacts confirm closure. A manual change, an open window or an offline device may prevent restoration. Check **Settings → System → Repairs** for the affected E1 and its saved values. Once the window is closed and the E1 is reachable, check the sensor, preset and target manually. The removed room no longer controls the valve.
 
 ## Development and testing
 
-The Home Assistant tests use Core 2026.12.2 with MQTT Discovery, a simulated broker and simulated E1 devices. To run them locally, use Python 3.14.2 or a later 3.14 release. Run these commands from the project root.
+[Physical tests and firmware](hardware.md#english) document the observed E1 reports separately. CI runs Home Assistant Core 2026.10.4, 2026.11.3 and 2026.12.3 with MQTT Discovery, a simulated broker and simulated E1 devices. To run them locally, use Python 3.14.2 or a later 3.14 release. Run these commands from the project root.
 
 ```sh
 python3.14 -m venv .venv

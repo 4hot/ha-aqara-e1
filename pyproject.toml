@@ -1,5 +1,6 @@
 [tool.pytest.ini_options]
-addopts = "-p pytest_homeassistant"
+# Import Core before any HTTP client plugin to install its httpx alias.
+addopts = "-p tests.bootstrap"
 asyncio_default_fixture_loop_scope = "function"
 asyncio_mode = "auto"
 testpaths = ["tests"]

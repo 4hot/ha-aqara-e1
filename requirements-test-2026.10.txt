@@ -1,0 +1,4 @@
+homeassistant==2026.10.4
+pytest-homeassistant-custom-component==0.13.375
+aiohasupervisor==0.6.0
+paho-mqtt==2.1.0

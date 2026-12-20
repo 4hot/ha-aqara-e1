@@ -1,4 +1,5 @@
 {
   "name": "Aqara E1",
+  "homeassistant": "2026.10.4",
   "render_readme": true
 }

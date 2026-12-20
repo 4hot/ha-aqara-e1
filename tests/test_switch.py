@@ -4,9 +4,9 @@ import json
 
 import pytest
 from homeassistant.exceptions import ServiceValidationError
-from pytest_homeassistant.common import async_fire_mqtt_message
 
 from custom_components.aqara_e1.const import DOMAIN
+from tests.ha import async_fire_mqtt_message
 from tests.test_mqtt import TOPIC, _advance, _commands, _report, _setup_e1, _setup_room
 from tests.test_panel import _call, _week
 from tests.test_schedule import FIRST, SECOND, expected, setpoints

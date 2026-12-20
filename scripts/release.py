@@ -23,6 +23,8 @@ ROOT_FILES = (
     "hacs.json",
     "pyproject.toml",
     "requirements-test.txt",
+    "requirements-test-2026.10.txt",
+    "requirements-test-2026.11.txt",
 )
 PUBLIC_PATTERNS = (
     "assets/*.svg",

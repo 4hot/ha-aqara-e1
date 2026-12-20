@@ -76,11 +76,18 @@ class MeanSensor(E1Sensor):
     def extra_state_attributes(self):
         feed = self.coordinator.feed
         select = self.hass.states.get(feed.select)
+        active = feed.room.active_source
         return {
             "available_sources": feed.room.count,
+            "temperature_mode": feed.room.mode,
+            "active_source": active,
+            "active_source_index": feed.room.sources.index(active) + 1
+            if active is not None
+            else None,
             "sensor_mode": select.state if select else None,
-            "fallback_at": feed.room.fallback_at.isoformat()
-            if feed.room.fallback_at and (not select or select.state != "internal")
+            "feed_status": feed.status,
+            "fallback_at": feed.fallback_at.isoformat()
+            if feed.fallback_at and (not select or select.state != "internal")
             else None,
         }
 

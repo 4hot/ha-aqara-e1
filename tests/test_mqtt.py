@@ -5,13 +5,13 @@ from datetime import timedelta
 
 import pytest
 from homeassistant.data_entry_flow import FlowResultType
-from pytest_homeassistant.common import (
+
+from custom_components.aqara_e1.const import DOMAIN
+from tests.ha import (
     MockConfigEntry,
     async_fire_mqtt_message,
     async_fire_time_changed,
 )
-
-from custom_components.aqara_e1.const import DOMAIN
 
 TOPIC = "custom-z2m/room/radiator"
 SET = f"{TOPIC}/set"
@@ -123,6 +123,29 @@ async def _report(
     }
     async_fire_mqtt_message(hass, topic, json.dumps(state))
     await hass.async_block_till_done()
+
+
+def _respond(
+    hass, mqtt_mock, *, channel=TOPIC, mode="heat", preset="manual", target=22.5
+):
+    """Reply with a full E1 report after each actual publish."""
+    state = {
+        "sensor": "external",
+        "schedule": False,
+        "system_mode": mode,
+        "preset": preset,
+        "occupied_heating_setpoint": target,
+        "local_temperature": 20,
+        "away_preset_temperature": 5,
+    }
+
+    async def send(topic, payload, *args, **kwargs):
+        if topic.startswith(f"{channel}/set/"):
+            state[topic.rsplit("/", 1)[-1]] = payload
+            async_fire_mqtt_message(hass, channel, json.dumps(state))
+
+    mqtt_mock.async_publish.reset_mock()
+    mqtt_mock.async_publish.side_effect = send
 
 
 def _set_room_inputs(hass):
@@ -469,7 +492,9 @@ async def test_expand_legacy_room_and_recover_independently(
         ]
         mqtt_mock.async_publish.reset_mock()
 
+    _respond(hass, mqtt_mock, channel=TOPIC + "3")
     await set_extras(["2"])
+    assert hass.states.is_state("select.radiator3", "internal")
     assert len(entry.runtime_data.controllers) == 2
     assert (
         entity_registry.async_get_entity_id("sensor", DOMAIN, f"{third_key}_mean")
@@ -580,6 +605,7 @@ async def test_upgrade_legacy_room_title(hass, mqtt_mock):
     hass.config_entries.async_update_entry(entry, title="Гостиная")
     await hass.async_block_till_done()
     assert entry.title == "Гостиная · t2 + t3"
+    _respond(hass, mqtt_mock, channel=TOPIC + "2", preset="auto", target=19.5)
     hass.config_entries.async_update_entry(
         entry, options={**entry.options, "extra_thermostats": []}
     )

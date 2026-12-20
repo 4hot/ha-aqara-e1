@@ -17,13 +17,15 @@
       },
       "temperature": {
         "title": "2/4 · Temperature",
-        "description": "With multiple sensors, each thermostat receives the average of all available readings via MQTT.",
+        "description": "Average uses all valid readings. In backup mode, the first sensor is primary. If it goes offline, the next available sensor takes over. The primary takes over again as soon as it recovers.",
         "data": {
           "temperature_sensors": "Room temperature sensors",
+          "temperature_mode": "Temperature source",
           "fallback_delay": "Delay before switching to the internal sensor in minutes"
         },
         "data_description": {
-          "fallback_delay": "If all external readings become invalid, each thermostat switches to its internal sensor after this delay. External mode resumes as soon as one valid reading returns."
+          "temperature_sensors": "Drag to reorder. 1 is the primary sensor, 2 is the first backup, and so on.",
+          "fallback_delay": "If all readings are lost or a thermostat cannot receive updates, that E1 switches to its internal sensor after this delay. Switching between external sensors needs no delay."
         }
       },
       "ventilation": {
@@ -67,6 +69,12 @@
         "away": "Set Away preset",
         "off": "Turn off heating"
       }
+    },
+    "temperature_mode": {
+      "options": {
+        "average": "Average temperature",
+        "priority": "Backup sensors in priority order"
+      }
     }
   },
   "options": {
@@ -95,13 +103,15 @@
       },
       "temperature": {
         "title": "Temperature",
-        "description": "With multiple sensors, each thermostat receives the average of all available readings via MQTT.",
+        "description": "Average uses all valid readings. In backup mode, the first sensor is primary. If it goes offline, the next available sensor takes over. The primary takes over again as soon as it recovers.\n\n**Saved sensor order**\n\n{sensor_order}",
         "data": {
           "temperature_sensors": "Room temperature sensors",
+          "temperature_mode": "Temperature source",
           "fallback_delay": "Delay before switching to the internal sensor in minutes"
         },
         "data_description": {
-          "fallback_delay": "If all external readings become invalid, each thermostat switches to its internal sensor after this delay. External mode resumes as soon as one valid reading returns."
+          "temperature_sensors": "Drag to reorder. 1 is the primary sensor, 2 is the first backup, and so on.",
+          "fallback_delay": "If all readings are lost or a thermostat cannot receive updates, that E1 switches to its internal sensor after this delay. Switching between external sensors needs no delay."
         }
       },
       "ventilation": {
@@ -172,6 +182,12 @@
     },
     "native_schedule": {
       "message": "Check the MQTT connection. Each E1's built-in Schedule must be available and off. Save the schedule in the editor to turn off the built-in program."
+    }
+  },
+  "issues": {
+    "removal_recovery": {
+      "title": "Check {climate} after removal",
+      "description": "Aqara E1 could not safely confirm every setting on `{climate}`. Automatic control has stopped. Check the valve and set `{sensor}` to `internal` if no other controller supplies an external temperature. Once all windows are closed, check the saved heating mode ({mode}), preset ({preset}) and target ({temperature}). A dash means no value was saved. Keep any later manual changes."
     }
   }
 }

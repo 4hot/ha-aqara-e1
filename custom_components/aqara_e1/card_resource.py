@@ -13,6 +13,7 @@ from .const import DOMAIN
 
 _CARD_URL = f"/{DOMAIN}_static/card.js"
 _STATIC_READY = HassKey[None](f"{DOMAIN}.card_static")
+_REGISTERED_URL = HassKey[str](f"{DOMAIN}.card_url")
 
 
 @singleton(_STATIC_READY, async_=True)
@@ -30,6 +31,9 @@ async def async_register_card(
     """Register one ES module without modifying users' Lovelace resource lists."""
     await _async_serve_card(hass)
     url = f"{_CARD_URL}?v={version}"
-    # UrlManager emits an event even when adding a URL it already knows.
-    if url not in hass.data[frontend.DATA_EXTRA_MODULE_URL].urls:
-        frontend.add_extra_js_url(hass, url)
+    # Keep the registration receipt in our own namespace. A failed
+    # registration can be retried without registering the static path twice.
+    if hass.data.get(_REGISTERED_URL) == url:
+        return
+    frontend.add_extra_js_url(hass, url)
+    hass.data[_REGISTERED_URL] = url

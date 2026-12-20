@@ -9,10 +9,10 @@ from homeassistant.components import frontend
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.setup import async_setup_component
-from pytest_homeassistant.common import MockConfigEntry, mock_component
 
 from custom_components.aqara_e1.const import CONF_SCHEDULE, DOMAIN, PANEL_PATH
 from custom_components.aqara_e1.panel import async_setup_panel
+from tests.ha import MockConfigEntry, mock_component
 from tests.test_mqtt import TOPIC, _advance, _commands, _report, _setup_e1, _setup_room
 
 
@@ -56,17 +56,21 @@ async def room_entry(hass):
     return entry
 
 
-async def test_packaged_editor(hass, hass_client_no_auth):
+async def test_packaged_editor(hass, hass_client_no_auth, monkeypatch):
     """Exercise Home Assistant's panel_custom registration and HTTP file server."""
     assert await async_setup_component(hass, "websocket_api", {})
     mock_component(hass, "frontend")
-    hass.data[frontend.DATA_EXTRA_MODULE_URL] = frontend.UrlManager(lambda *_: None, [])
+    monkeypatch.setattr(frontend, "add_extra_js_url", Mock())
+    register = Mock(wraps=frontend.async_register_built_in_panel)
+    monkeypatch.setattr(frontend, "async_register_built_in_panel", register)
     await async_setup_panel(hass)
     await async_setup_panel(hass)
     await hass.async_block_till_done()
-    panel = hass.data[frontend.DATA_PANELS][PANEL_PATH]
-    assert panel.require_admin and panel.sidebar_title is None
-    config = panel.config["_panel_custom"]
+    assert frontend.async_panel_exists(hass, PANEL_PATH)
+    register.assert_called_once()
+    panel = register.call_args.kwargs
+    assert panel["require_admin"] and panel["sidebar_title"] is None
+    config = panel["config"]["_panel_custom"]
     assert config["name"] == PANEL_PATH and not config["embed_iframe"]
     assert "?v=" in config["module_url"]
     client = await hass_client_no_auth()

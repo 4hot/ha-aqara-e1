@@ -1,0 +1,247 @@
+"""One bounded handoff per removed E1. Never leave a background controller."""
+
+import asyncio
+import logging
+from collections.abc import Mapping
+from math import isfinite
+
+from homeassistant.components import mqtt
+from homeassistant.const import UnitOfTemperature
+from homeassistant.core import HomeAssistant, State, callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.util.unit_conversion import TemperatureConverter
+
+from .const import (
+    CONF_CLIMATE,
+    CONF_EXTRA_THERMOSTATS,
+    CONF_SELECT,
+    CONF_UNIQUE_ID,
+    DOMAIN,
+)
+from .discovery import mqtt_sibling
+from .schedule import TemporaryTarget, manual_target, native_state, schedule_store
+from .windows import Snapshot, snapshot_store
+
+_LOGGER = logging.getLogger(__name__)
+_CONFIRM_SECONDS = 12
+
+
+def _live(hass: HomeAssistant, name: str) -> State | None:
+    state = hass.states.get(name)
+    if not state or state.attributes.get("restored"):
+        return None
+    return state
+
+
+def _devices(hass: HomeAssistant, uid: str | None) -> tuple[str, str] | None:
+    """Never send commands to a replacement or to another room's thermostat."""
+    if not uid or any(
+        entry.unique_id == uid
+        or any(
+            member.get(CONF_UNIQUE_ID) == uid
+            for member in entry.options.get(CONF_EXTRA_THERMOSTATS, [])
+        )
+        for entry in hass.config_entries.async_entries(DOMAIN)
+    ):
+        return None
+    registry = er.async_get(hass)
+    climate = registry.async_get_entity_id("climate", "mqtt", uid)
+    if not climate or not (item := registry.async_get(climate)) or item.disabled:
+        return None
+    source = mqtt_sibling(registry, item, "select", "sensor")
+    if not source:
+        return None
+    return climate, source
+
+
+def _scheduled(hass: HomeAssistant, record: TemporaryTarget, current: State) -> bool:
+    """A later dial edit takes precedence over an old manual baseline."""
+    if record.overridden or not isinstance(record.period, str):
+        return False
+    # The persisted period includes the requested Celsius value even if the
+    # plan has since changed or the interval ended while HA was offline.
+    value = float(record.period.rsplit("-", 1)[-1])
+    convert = TemperatureConverter.converter_factory(
+        UnitOfTemperature.CELSIUS, hass.config.units.temperature_unit
+    )
+    return manual_target(current) == round(convert(value), 1)
+
+
+async def _handoff(
+    hass: HomeAssistant,
+    uid: str | None,
+    climate: str,
+    source: str,
+    contacts: list[str],
+    saved: Snapshot | None,
+    record: TemporaryTarget | None,
+    target: float | None,
+) -> bool:
+    """Switch probes, then undo only a recognizable temporary intervention."""
+
+    def available() -> bool:
+        return mqtt.is_connected(hass) and _devices(hass, uid) == (climate, source)
+
+    def safe() -> bool:
+        return (
+            available()
+            and (probe := _live(hass, source)) is not None
+            and probe.state == "internal"
+            and all((s := _live(hass, name)) and s.state == "off" for name in contacts)
+            and (not record or native_state(hass, climate) is False)
+        )
+
+    if not available() or not (probe := _live(hass, source)):
+        return False
+    changed = asyncio.Event()
+
+    @callback
+    def report(event) -> None:
+        changed.set()
+
+    unsub = async_track_state_change_event(hass, [source, climate, *contacts], report)
+    try:
+        if probe.state != "internal":
+            if probe.state != "external":
+                return False
+            await hass.services.async_call(
+                "select",
+                "select_option",
+                {"option": "internal"},
+                target={"entity_id": source},
+                blocking=True,
+            )
+            while not ((probe := _live(hass, source)) and probe.state == "internal"):
+                await changed.wait()
+                changed.clear()
+        if target is None:
+            return not saved and not record
+
+        state = _live(hass, climate)
+        if (
+            not state
+            or state.state not in ("heat", "off")
+            or type(target) not in (int, float)
+            or not isfinite(target)
+            or (
+                saved
+                and (
+                    saved.mode != "heat"
+                    or saved.preset not in ("manual", "auto", "away")
+                )
+            )
+        ):
+            return False
+        attrs = state.attributes
+        if (
+            not attrs.get("min_temp", -float("inf"))
+            <= target
+            <= attrs.get("max_temp", float("inf"))
+        ):
+            return False
+        preset = saved.preset if saved else "manual"
+
+        def restored() -> bool:
+            return bool(
+                (current := _live(hass, climate))
+                and current.state == "heat"
+                and current.attributes.get("preset_mode") == preset
+                and current.attributes.get("temperature") == target
+            )
+
+        if restored():
+            return True
+        commands = []
+        if saved and saved.action == "off" and state.state == "off":
+            if (
+                attrs.get("preset_mode") != preset
+                or attrs.get("temperature") != saved.temperature
+            ):
+                return False
+            commands.append(("set_hvac_mode", {"hvac_mode": "heat"}))
+            commands.append(("set_preset_mode", {"preset_mode": preset}))
+        elif (
+            saved
+            and saved.action == "away"
+            and state.state == "heat"
+            and attrs.get("preset_mode") == "away"
+        ):
+            commands.append(("set_preset_mode", {"preset_mode": preset}))
+        elif not record or not _scheduled(hass, record, state):
+            return False
+
+        commands.append(("set_temperature", {"temperature": target}))
+        for service, data in commands:
+            if not safe():
+                return False
+            await hass.services.async_call(
+                "climate", service, data, target={"entity_id": climate}, blocking=True
+            )
+        while not restored():
+            if not safe():
+                return False
+            await changed.wait()
+            changed.clear()
+        return safe()
+    finally:
+        unsub()
+
+
+async def async_release(
+    hass: HomeAssistant,
+    key: str,
+    controls: Mapping[str, str],
+    uid: str | None,
+    contacts: list[str],
+) -> None:
+    """HA removes the entry before invoking its remove hook, even on failure."""
+    windows, schedule = snapshot_store(hass, key), schedule_store(hass, key)
+    climate, source = controls[CONF_CLIMATE], controls[CONF_SELECT]
+    saved = record = target = None
+    confirmed = False
+    try:
+        if data := await windows.async_load():
+            saved = Snapshot(**data)
+            target = saved.temperature
+        if data := await schedule.async_load():
+            record = TemporaryTarget(**data)
+            if not saved or saved.preset == "manual":
+                target = record.manual
+        if devices := _devices(hass, uid):
+            climate, source = devices
+            async with asyncio.timeout(_CONFIRM_SECONDS):
+                confirmed = await _handoff(
+                    hass, uid, climate, source, contacts, saved, record, target
+                )
+    except (TimeoutError, HomeAssistantError, KeyError, ValueError, TypeError) as err:
+        _LOGGER.warning("Removing %s: %s", climate, err)
+
+    if not confirmed:
+        details = {
+            "climate": climate,
+            "sensor": source,
+            "mode": saved.mode if saved else "—",
+            "preset": saved.preset if saved else "—",
+            "temperature": f"{target:g} {hass.config.units.temperature_unit}"
+            if type(target) in (int, float) and isfinite(target)
+            else "—",
+        }
+        _LOGGER.warning("Check E1 settings after removal: %s", details)
+        # A persistent issue preserves recovery information even after a restart.
+        # Linking it to the removed entry would immediately delete the issue.
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            f"removal_recovery_{key}",
+            is_fixable=False,
+            is_persistent=True,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="removal_recovery",
+            translation_placeholders=details,
+        )
+    # Never replay a stale cycle if this member is added again later.
+    await windows.async_remove()
+    await schedule.async_remove()

@@ -4,12 +4,18 @@ from pathlib import Path
 from struct import unpack
 
 import pytest
+from homeassistant.const import MAJOR_VERSION, MINOR_VERSION
 from homeassistant.setup import async_setup_component
 
 from custom_components.aqara_e1.const import DOMAIN
 
+# Core added the Marketplace brand endpoint in 2026.11.
+VIEWS = ["integration"]
+if (MAJOR_VERSION, MINOR_VERSION) >= (2026, 11):
+    VIEWS.append("marketplace")
 
-@pytest.mark.parametrize("view", ["integration", "marketplace"])
+
+@pytest.mark.parametrize("view", VIEWS)
 async def test_packaged_logo(hass, hass_client, view):
     """Check the local artwork for all sizes in both light and dark themes."""
     brand = Path(__file__).resolve().parents[1] / "custom_components" / DOMAIN / "brand"

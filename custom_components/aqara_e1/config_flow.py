@@ -25,6 +25,7 @@ from .const import (
     CONF_SELECT,
     CONF_SYNC_MODE,
     CONF_SYNC_TEMPERATURE,
+    CONF_TEMPERATURE_MODE,
     CONF_TEMPERATURES,
     CONF_UNIQUE_ID,
     CONF_WINDOWS,
@@ -37,7 +38,7 @@ from .schedule import native_state
 
 _SECTIONS = {
     "thermostats": (CONF_EXTRA_THERMOSTATS, CONF_SYNC_TEMPERATURE, CONF_SYNC_MODE),
-    "temperature": (CONF_TEMPERATURES, CONF_FALLBACK_DELAY),
+    "temperature": (CONF_TEMPERATURES, CONF_TEMPERATURE_MODE, CONF_FALLBACK_DELAY),
     "ventilation": (CONF_WINDOWS, CONF_ACTION, CONF_OPEN_DELAY, CONF_CLOSE_DELAY),
 }
 
@@ -219,7 +220,18 @@ def _settings_schema(
                         domain="sensor",
                         device_class="temperature",
                         multiple=True,
+                        reorder=True,
                         exclude_entities=excluded,
+                    )
+                ),
+                probatio.Required(
+                    CONF_TEMPERATURE_MODE, default="average"
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=["average", "priority"],
+                        translation_key=CONF_TEMPERATURE_MODE,
+                        mode=selector.SelectSelectorMode.LIST,
+                        sort=False,
                     )
                 ),
                 probatio.Required(
@@ -482,11 +494,21 @@ class AqaraE1OptionsFlow(config_entries.OptionsFlow):
                     item[CONF_CLIMATE]
                     for item in entry.options.get(CONF_EXTRA_THERMOSTATS, [])
                 ]
+        placeholders = None
+        if section == "thermostats":
+            placeholders = {"primary": primary}
+        elif section == "temperature":
+            # Show the saved order separately from the editable HA drag handles.
+            # Use entity IDs so sensors sharing the same display name stay distinct.
+            placeholders = {
+                "sensor_order": "\n".join(
+                    f"{index}. `{source}`"
+                    for index, source in enumerate(entry.options[CONF_TEMPERATURES], 1)
+                )
+            }
         return self.async_show_form(
             step_id=section,
-            description_placeholders={"primary": primary}
-            if section == "thermostats"
-            else None,
+            description_placeholders=placeholders,
             data_schema=self.add_suggested_values_to_schema(
                 _settings_schema(self.hass, thermostats, section, primary),
                 user_input,
