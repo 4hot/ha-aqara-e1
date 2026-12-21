@@ -88,7 +88,6 @@ class MeanSensor(E1Sensor):
         return {
             "available_sources": feed.room.count,
             "temperature_mode": feed.room.mode,
-            "active_source": active,
             "active_source_index": feed.room.sources.index(active) + 1
             if active is not None
             else None,

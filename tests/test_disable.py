@@ -220,3 +220,92 @@ async def test_disable_repair_instructions(hass, lang):
         "{" + name + "}" in description
         for name in ("climate", "sensor", "mode", "preset", "temperature")
     )
+
+
+def _heating_writes(mqtt_mock):
+    return [
+        (topic, value)
+        for topic, value, *_ in _commands(mqtt_mock)
+        if topic.endswith(("/occupied_heating_setpoint", "/preset", "/system_mode"))
+    ]
+
+
+@pytest.mark.parametrize("reason", ["missing", "legacy", "changed_target"])
+async def test_uncertain_pause_never_restarts_heat(hass, mqtt_mock, freezer, reason):
+    """An OFF report after Disable cannot retroactively confirm our intervention."""
+    entry = await _setup_e1(hass, mqtt_mock, "off")
+    key = entry.entry_id
+    await _report(hass, "external", target=23.5)
+    hass.states.async_set(WINDOW, "on")
+    await _advance(hass, freezer, 181)
+    if reason == "changed_target":
+        await _report(hass, "external", mode="off", target=23.5)
+    hass.states.async_set("climate.radiator", "unavailable")
+    hass.states.async_set("select.radiator", "unavailable")
+    await _disable(hass, entry)
+    # The 2026.10 mock caches the first load per Store. Read each independent
+    # write through a new instance, just as a newly loaded controller does.
+    data = await snapshot_store(hass, key).async_load()
+    assert data["deferred"]
+    assert data["pause_confirmed"] == (reason == "changed_target")
+    if reason == "legacy":
+        data.pop("pause_confirmed")
+        data["deferred"] = False
+        await snapshot_store(hass, key).async_save(data)
+
+    target = 24 if reason == "changed_target" else 23.5
+    hass.states.async_set(WINDOW, "off")
+    await _report(hass, "internal", mode="off", target=target)
+    assert hass.states.is_state("climate.radiator", "off")
+    _respond(hass, mqtt_mock, mode="off", target=target)
+    await hass.config_entries.async_set_disabled_by(key, None)
+    await _advance(hass, freezer, 1201)
+    assert not _heating_writes(mqtt_mock)
+    assert _issue(hass, key) is None
+    issues = ir.async_get(hass)
+    assert issues.async_get_issue(DOMAIN, f"window_recovery_{key}")
+    assert await hass.config_entries.async_reload(key)
+    await _advance(hass, freezer, 1201)
+    assert not _heating_writes(mqtt_mock)
+    assert issues.async_get_issue(DOMAIN, f"window_recovery_{key}")
+    await _report(hass, "external", target=24)
+    assert hass.states.is_state("climate.radiator", "heat")
+    assert hass.states.get("climate.radiator").attributes["temperature"] == 24
+    assert not _heating_writes(mqtt_mock)
+    assert await snapshot_store(hass, key).async_load() is None
+    assert issues.async_get_issue(DOMAIN, f"window_recovery_{key}") is None
+    assert await hass.config_entries.async_unload(key)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_disable_keeps_confirmed_pause(hass, mqtt_mock, freezer, legacy):
+    """A confirmed OFF is recoverable after going offline or upgrading from v0.5.10."""
+    entry = await _setup_e1(hass, mqtt_mock, "off")
+    key = entry.entry_id
+    await _report(hass, "external", target=23.5)
+    hass.states.async_set(WINDOW, "on")
+    await _advance(hass, freezer, 181)
+    await _report(hass, "external", mode="off", target=23.5)
+    assert (await snapshot_store(hass, key).async_load())["pause_confirmed"]
+    paused = hass.states.get("climate.radiator")
+    hass.states.async_set("climate.radiator", "unavailable")
+    hass.states.async_set("select.radiator", "unavailable")
+    await _disable(hass, entry)
+    data = await snapshot_store(hass, key).async_load()
+    assert data["deferred"] and data["pause_confirmed"]
+    if legacy:
+        data.pop("pause_confirmed")
+        await snapshot_store(hass, key).async_save(data)
+    hass.states.async_set(WINDOW, "off")
+    hass.states.async_set(paused.entity_id, paused.state, paused.attributes)
+    await _report(hass, "internal", mode="off", target=23.5)
+    assert hass.states.is_state("climate.radiator", "off")
+    _respond(hass, mqtt_mock, mode="off", target=23.5)
+    await hass.config_entries.async_set_disabled_by(key, None)
+    await _advance(hass, freezer, 1199)
+    assert not _heating_writes(mqtt_mock)
+    await _advance(hass, freezer, 2)
+    assert (f"{SET}/system_mode", "heat") in _heating_writes(mqtt_mock)
+    assert (f"{SET}/occupied_heating_setpoint", "23.5") in _heating_writes(mqtt_mock)
+    assert await snapshot_store(hass, key).async_load() is None
+    assert await hass.config_entries.async_unload(key)

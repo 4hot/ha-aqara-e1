@@ -1,12 +1,13 @@
 """One ventilation cycle per E1, shared by all of its window contacts."""
 
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 from math import isfinite
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, State
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
@@ -28,6 +29,33 @@ class Snapshot:
     temperature: float
     action: str
     deferred: bool = False
+    pause_confirmed: bool = False
+
+    def matches_pause(self, state: State | None) -> bool:
+        """A different intervention or a restored entity never confirms ours."""
+        if not state or state.attributes.get("restored"):
+            return False
+        if self.action == "off":
+            return (
+                state.state == "off"
+                and state.attributes.get("preset_mode") == self.preset
+                and state.attributes.get("temperature") == self.temperature
+            )
+        return (
+            self.action == "away"
+            and state.state == "heat"
+            and state.attributes.get("preset_mode") == "away"
+        )
+
+    @classmethod
+    def from_store(cls, hass: HomeAssistant, key: str, data: dict) -> "Snapshot":
+        """Old deferred snapshots implied a confirmed pause. Offline ones did not."""
+        if "pause_confirmed" not in data:
+            if data.get("deferred"):
+                data = dict(data, pause_confirmed=True)
+            elif ir.async_get(hass).async_get_issue(DOMAIN, f"disable_recovery_{key}"):
+                data = dict(data, deferred=True)
+        return cls(**data)
 
 
 def snapshot_store(hass: HomeAssistant, key: str) -> Store:
@@ -54,7 +82,10 @@ class Ventilation:
         self.action = entry.options[CONF_ACTION]
         self.open_delay = timedelta(minutes=entry.options[CONF_OPEN_DELAY])
         self.close_delay = timedelta(minutes=entry.options[CONF_CLOSE_DELAY])
+        self.key = key
         self.store = snapshot_store(hass, key)
+        self._acknowledged: Snapshot | None = None
+        self._review = False
         self.saved: Snapshot | None = None
         self.open: bool | None = None
         self.deadline: datetime | None = None
@@ -66,7 +97,52 @@ class Ventilation:
     async def async_load(self) -> None:
         """Recover the snapshot. Count only uninterrupted, observed delays."""
         if data := await self.store.async_load():
-            self.saved = Snapshot(**data)
+            self.saved = Snapshot.from_store(self.hass, self.key, data)
+            if "pause_confirmed" not in data and self.saved.deferred:
+                await self.store.async_save(asdict(self.saved))
+
+    def observe_pause(self, state: State | None) -> None:
+        """Keep even a brief live acknowledgment until the controller takes its lock."""
+        if (
+            self.saved
+            and not self.saved.deferred
+            and not self.saved.pause_confirmed
+            and self.saved.matches_pause(state)
+        ):
+            self._acknowledged = self.saved
+
+    async def async_record_pause(self) -> None:
+        """Persist receipt for this intervention only, never for a later cycle."""
+        if self.saved and self._acknowledged is self.saved:
+            confirmed = replace(self.saved, pause_confirmed=True)
+            await self.store.async_save(asdict(confirmed))
+            self.saved = confirmed
+            self._acknowledged = None
+
+    def recovery_blocked(self, state: State | None) -> bool:
+        """A report first seen after Disable cannot prove ownership of a pause."""
+        if not self.saved or not self.saved.deferred:
+            return False
+        if self.saved.pause_confirmed and self.saved.matches_pause(state):
+            self.clear_review()
+            return False
+        if not self._review:
+            self._review = True
+            ir.async_create_issue(
+                self.hass,
+                DOMAIN,
+                f"window_recovery_{self.key}",
+                is_fixable=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key="window_recovery",
+                translation_placeholders={"climate": self.climate},
+            )
+        return True
+
+    def clear_review(self) -> None:
+        if self._review:
+            ir.async_delete_issue(self.hass, DOMAIN, f"window_recovery_{self.key}")
+            self._review = False
 
     def start(self) -> None:
         """Observe all contacts after the room finishes loading."""
@@ -109,7 +185,7 @@ class Ventilation:
             return "disabled"
         if self.open is None:
             return "unknown_contacts"
-        if self._unconfirmed:
+        if self._unconfirmed or self._review:
             return "unconfirmed"
         if self.open:
             if self._skipped:
@@ -147,31 +223,34 @@ class Ventilation:
 
     def manually_resumed(self, state: State | None) -> bool:
         """Respect a manual restart during Disable, before our first retry."""
-        return bool(
-            self.saved
-            and self.saved.deferred
-            and not self._attempts
-            and self.open is False
-            and state
-            and not state.attributes.get("restored")
+        saved = self.saved
+        if (
+            not saved
+            or not saved.deferred
+            or self._attempts
+            or self.open is not False
+            or not state
+            or state.attributes.get("restored")
+        ):
+            return False
+        if state.state == "off":
+            return saved.action == "away" and saved.pause_confirmed
+        preset = state.attributes.get("preset_mode")
+        target = state.attributes.get("temperature")
+        return (
+            state.state == "heat"
             and (
-                (self.saved.action == "off" and state.state == "heat")
-                or (
-                    self.saved.action == "away"
-                    and (
-                        state.state == "off"
-                        or (
-                            state.state == "heat"
-                            and state.attributes.get("preset_mode")
-                            in ("manual", "auto")
-                        )
-                    )
-                )
+                preset in ("manual", "auto")
+                or (saved.action == "off" and preset == "away")
             )
+            and type(target) in (int, float)
+            and isfinite(target)
         )
 
     async def async_finish(self) -> None:
         """Clear an acknowledged or manually superseded intervention."""
+        self.clear_review()
+        self._acknowledged = None
         self.saved = None
         self.deadline = None
         self.reset_attempts()
@@ -202,7 +281,7 @@ class Ventilation:
         self, now: datetime, restore_target: float | None = None
     ) -> None:
         """Save before changing anything. Clear only on a matching state report."""
-        if self.open is None or self._skipped:
+        if self.open is None or self._skipped or self._review:
             return
         if self.deadline and now < self.deadline:
             return
@@ -256,6 +335,20 @@ class Ventilation:
         # Z2M uses one converter for mode and preset. Send individual commands.
         # Re-check the deadline between calls in case a contact reopens.
         deadline = self.deadline
+        if saved.deferred or saved.pause_confirmed:
+            # From the first restore command onwards a heat report can be our
+            # own partial result. Do not treat it as a new decision on retry.
+            restoring = replace(saved, deferred=False, pause_confirmed=False)
+            await self.store.async_save(asdict(restoring))
+            if (
+                deadline != self.deadline
+                or self.hass.states.get(self.climate) is not state
+                or not self._can_write()
+            ):
+                self.reset_attempts()
+                await self.store.async_save(asdict(saved))
+                return
+            self.saved = restoring
         if not mode_ok:
             await self._command("set_hvac_mode", hvac_mode=saved.mode)
         if deadline != self.deadline:

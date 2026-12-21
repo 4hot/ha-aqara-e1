@@ -197,6 +197,10 @@
     "disable_recovery": {
       "title": "Check {climate} while the room is disabled",
       "description": "The room is disabled. Check `{climate}` and set `{sensor}` to `internal` if no other controller supplies readings. Automatic control is paused. Re-enable the room to resume. Before restoring heat manually, verify that all windows are closed. Saved mode {mode}, preset {preset}, target {temperature}. A dash means no value was saved. Keep any later manual changes."
+    },
+    "window_recovery": {
+      "title": "Check heating on {climate}",
+      "description": "After the room was re-enabled, Aqara E1 could not confirm the previous ventilation pause on `{climate}`. Automatic restoration is suspended. Check the thermostat and its connection. Once all windows are closed, select the desired heating mode and temperature manually. Wait for the thermostat to report the change."
     }
   }
 }

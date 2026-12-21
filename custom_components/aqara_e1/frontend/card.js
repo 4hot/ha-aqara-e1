@@ -355,7 +355,8 @@ function aqaraState(hass, config, previous) {
     // Only device switches explicitly linked by the integration can be written.
     icons[field] = id?.startsWith('switch.') && id !== roomId ? binary(states[id]) : null;
   }
-  if (Object.keys(room.members).length > 1) {
+  // Before 0.5.11 every switch carried the full room map.
+  if ((room.member_count ?? Object.keys(room.members).length) > 1) {
     for (const key of ['sync_temperature', 'sync_mode']) {
       if (typeof room[key] === 'boolean') {
         sources[key] = roomId;

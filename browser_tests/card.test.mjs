@@ -59,11 +59,11 @@ function states() {
     sync_mode: false,
     // Include stale pre-upgrade bindings to prove the card ignores native window data.
     windows: [windowContact],
-    members: { [t2]: bindings, [t3]: { phase: "manual" } },
+    member_count: 2,
   };
   // Both aliases describe the same room, deliberately ordered T3 first.
-  add(otherCalendar, "on", { ...plan, climate_entity: t3 });
-  add(calendar, "on", { ...plan, climate_entity: t2 });
+  add(otherCalendar, "on", { ...plan, climate_entity: t3, members: { [t3]: { phase: "manual" } } });
+  add(calendar, "on", { ...plan, climate_entity: t2, members: { [t2]: bindings } });
   add(bindings.mean, "20.5", { unit_of_measurement: "°C" });
   add(bindings.local_temperature, "26", { unit_of_measurement: "°C" });
   add(bindings.battery, "87", { device_class: "battery", unit_of_measurement: "%" });
@@ -318,6 +318,20 @@ describe("Aqara E1 thermostat card", () => {
     assert.match(result.labels.uk, /приховати/i);
     assert.match(result.labels.en, /hide/i);
     assert.deepEqual(result.saved, [[true, true, t2, false], [false, false, t2, false]]);
+    assert.deepEqual(await calls(page), []);
+  });
+
+  test("Sync details also work with the old room map and hide for a single E1", async (t) => {
+    const page = await openCard(t);
+    await report(page, calendar, "on", {
+      member_count: null,
+      members: { [t2]: bindings, [t3]: { phase: "manual" } },
+    });
+    await page.locator(".e1-glass").click();
+    const sync = page.locator('[data-detail="sync_temperature"]');
+    await sync.waitFor();
+    await report(page, calendar, "on", { member_count: 1, members: { [t2]: bindings } });
+    assert.equal(await sync.isVisible(), false);
     assert.deepEqual(await calls(page), []);
   });
 

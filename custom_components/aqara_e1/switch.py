@@ -227,7 +227,17 @@ class RoomScheduleSwitch(CoordinatorEntity[ScheduleCoordinator], SwitchEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        return {**self.coordinator.data, "climate_entity": self._climate}
+        # Share the plan, but expose only this E1's card bindings.
+        data = self.coordinator.data
+        members = data["members"]
+        return {
+            **data,
+            "climate_entity": self._climate,
+            "member_count": len(members),
+            "members": {self._climate: members[self._climate]}
+            if self._climate in members
+            else {},
+        }
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         self.coordinator.set_enabled(True)

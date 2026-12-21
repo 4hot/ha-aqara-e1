@@ -101,6 +101,7 @@ async def test_replaced_peer_cannot_send_or_receive_room_commands(
         if climate == SECOND:
             assert status.state == "unavailable"
         else:
+            assert status.attributes["member_count"] == 1
             assert set(status.attributes["members"]) == {FIRST}
     hass.states.async_set(WINDOW, "on")
     await _advance(hass, freezer, 241)

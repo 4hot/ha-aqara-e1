@@ -8,7 +8,7 @@ from homeassistant.helpers.entity_registry import (
 from custom_components.aqara_e1.const import DOMAIN
 from tests.test_mqtt import TOPIC, _commands, _respond, _setup_room
 from tests.test_panel import _week
-from tests.test_switch import _switch
+from tests.test_switch import _members, _switch
 
 FIRST = "climate.radiator"
 SECOND = "climate.radiator2"
@@ -65,7 +65,7 @@ def _attributes(hass, registry, entry, climate=FIRST):
 
 
 async def test_card_switch_on_each_valve(hass, mqtt_mock, entity_registry):
-    """Each E1 has its own switch, with identical room bindings on both."""
+    """Each E1 advertises its own controls and only the size of the room."""
     entry = await _setup_room(hass, mqtt_mock, sync_temperature=True, sync_mode=False)
     registry = entity_registry
     expected = {}
@@ -82,8 +82,6 @@ async def test_card_switch_on_each_valve(hass, mqtt_mock, entity_registry):
         if item.domain == "switch"
     }
     assert len(switches) == 2
-    members = _attributes(hass, registry, entry)["members"]
-    assert set(members) == {FIRST, SECOND}
     for climate, controls in expected.items():
         switch = _switch_id(registry, entry, climate)
         assert switch in switches
@@ -98,8 +96,11 @@ async def test_card_switch_on_each_valve(hass, mqtt_mock, entity_registry):
         assert attrs["sync_temperature"] is True
         assert attrs["sync_mode"] is False
         assert "windows" not in attrs
-        assert attrs["members"] == members
-        member = members[climate]
+        assert attrs["member_count"] == 2
+        assert set(attrs["members"]) == {climate}
+        member = attrs["members"][climate]
+        other = SECOND if climate == FIRST else FIRST
+        assert set(expected[other].values()).isdisjoint(member.values())
         assert member["phase"] == "disabled"
         assert member["sensor"] == climate.replace("climate.", "select.")
         # A dashboard must never treat Zigbee2MQTT's native schedule as ours.
@@ -159,7 +160,9 @@ async def test_removed_peer_drops_only_its_integration_switch(
     assert registry.async_get(SECOND).platform == "mqtt"
     assert hass.states.is_state("switch.radiator2", "off")
     assert primary == _switch_id(registry, entry, FIRST)
-    assert set(_attributes(hass, registry, entry)["members"]) == {FIRST}
+    attrs = _attributes(hass, registry, entry)
+    assert attrs["member_count"] == 1
+    assert set(attrs["members"]) == {FIRST}
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
@@ -200,7 +203,7 @@ async def test_skip_missing_disabled_and_cross_device_controls(
     proper = _register(hass, registry, SECOND, "child_lock", "proper")
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
-    members = _attributes(hass, registry, entry)["members"]
+    members = _members(hass, registry, entry)
     assert "child_lock" not in members[FIRST]
     assert members[SECOND]["child_lock"] == proper
     for member in members.values():
@@ -216,7 +219,7 @@ async def test_card_tracks_registry_changes(hass, mqtt_mock, entity_registry):
     lock = _register(hass, registry, SECOND, "child_lock", "old_name")
     valve = _register(hass, registry, FIRST, "valve_detection", "valve")
     await hass.async_block_till_done()
-    before = _attributes(hass, registry, entry)["members"]
+    before = _members(hass, registry, entry)
     assert before[SECOND]["child_lock"] == lock
     assert before[FIRST]["valve_detection"] == valve
     registry.async_update_entity(lock, new_entity_id="switch.kids_room")
@@ -225,11 +228,11 @@ async def test_card_tracks_registry_changes(hass, mqtt_mock, entity_registry):
         before[SECOND]["ventilation"], new_entity_id="sensor.airing"
     )
     await hass.async_block_till_done()
-    after = _attributes(hass, registry, entry)["members"]
+    after = _members(hass, registry, entry)
     assert after[SECOND]["child_lock"] == "switch.kids_room"
     assert after[SECOND]["ventilation"] == "sensor.airing"
     assert "valve_detection" not in after[FIRST]
     registry.async_remove("switch.kids_room")
     await hass.async_block_till_done()
-    assert "child_lock" not in _attributes(hass, registry, entry)["members"][SECOND]
+    assert "child_lock" not in _members(hass, registry, entry)[SECOND]
     assert await hass.config_entries.async_unload(entry.entry_id)

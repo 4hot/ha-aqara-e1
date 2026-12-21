@@ -141,14 +141,19 @@ class E1Controller(DataUpdateCoordinator):
             if room.connected:
                 try:
                     now = dt_util.utcnow()
+                    await self.windows.async_record_pause()
+                    if not room.online() or not self.verify_identity(room):
+                        return
                     state = self.hass.states.get(self.windows.climate)
                     if self.windows.manually_resumed(state):
                         self.schedule.accept_override(now, manual_target(state))
                         await self.windows.async_finish()
+                    held = self.windows.recovery_blocked(state)
                     saved = self.windows.saved
                     restore_target = None
                     if (
                         saved
+                        and not held
                         and saved.preset == "manual"
                         and self.windows.open is False
                         and (
@@ -163,12 +168,16 @@ class E1Controller(DataUpdateCoordinator):
                         restore_target = await self.schedule.async_target(
                             now, saved.temperature
                         )
-                        if self.schedule.plan is not plan:
+                        if (
+                            self.schedule.plan is not plan
+                            or self.hass.states.get(self.windows.climate) is not state
+                        ):
                             # A new reconciliation was queued during storage I/O.
                             return
                     if not room.online() or not self.verify_identity(room):
                         return
-                    await self.windows.async_update(now, restore_target)
+                    if not held:
+                        await self.windows.async_update(now, restore_target)
                 except (HomeAssistantError, TimeoutError) as err:
                     _LOGGER.warning("Window control failed (%s)", type(err).__name__)
                 if not room.online() or not self.verify_identity(room):
@@ -367,6 +376,7 @@ class Room:
         self.stopped = True
         for valve in self.controllers.values():
             valve.clear_identity_issue()
+            valve.windows.clear_review()
         if self._cancel_deadline:
             self._cancel_deadline()
             self._cancel_deadline = None
@@ -461,6 +471,8 @@ class Room:
                 valve.feed.acknowledge(event.data.get("new_state"))
             elif entity_id == valve.windows.climate:
                 old, new = event.data.get("old_state"), event.data.get("new_state")
+                if self.connected:
+                    valve.windows.observe_pause(new)
                 for peer in self.sync.observe(entity_id, old, new):
                     self._dispatch(self.controllers[peer])
                 if self.sync.waiting(entity_id):

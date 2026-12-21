@@ -172,6 +172,10 @@ async def _handoff(
                 and current.attributes.get("temperature") == target
             )
 
+        if saved and saved.deferred and (
+            not saved.pause_confirmed or not saved.matches_pause(state)
+        ):
+            return False
         if restored():
             return True
         commands = []
@@ -226,6 +230,7 @@ async def async_disable_room(
 
     async def disable(key: str, controls: Mapping[str, str]) -> None:
         async with controllers[key]._lock:
+            await controllers[key].windows.async_record_pause()
             await async_release(
                 hass,
                 key,
@@ -256,7 +261,7 @@ async def async_release(
     confirmed = False
     try:
         if data := await windows.async_load():
-            saved = Snapshot(**data)
+            saved = Snapshot.from_store(hass, key, data)
             target = saved.temperature
         if data := await schedule.async_load():
             record = TemporaryTarget(**data)
@@ -306,23 +311,20 @@ async def async_release(
             translation_placeholders=details,
         )
         if disabling is not None:
-            # The next enable can resume this cycle after reliable window reports.
-            # Only a confirmed pause can subsequently be recognized as a
-            # manual restart. Do not infer this from a failed partial restore.
-            if (
-                saved
-                and _devices(hass, uid, disabling) == (climate, source)
-                and (current := _live(hass, climate))
-                and (
-                    (saved.action == "off" and current.state == "off")
-                    or (
-                        saved.action == "away"
-                        and current.state == "heat"
-                        and current.attributes.get("preset_mode") == "away"
-                    )
+            # Preserve a previous acknowledgment even if the E1 went offline.
+            # Never grant ownership to an unconfirmed pause on a second Disable.
+            if saved and not saved.deferred:
+                live_pause = (
+                    mqtt.is_connected(hass)
+                    and _devices(hass, uid, disabling) == (climate, source)
+                    and saved.matches_pause(_live(hass, climate))
                 )
-            ):
-                await windows.async_save(asdict(replace(saved, deferred=True)))
+                saved = replace(
+                    saved,
+                    deferred=True,
+                    pause_confirmed=saved.pause_confirmed or live_pause,
+                )
+                await windows.async_save(asdict(saved))
             return
     # Never replay a stale cycle if this member is added again later.
     await windows.async_remove()

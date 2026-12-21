@@ -41,7 +41,8 @@ async def test_priority_uses_first_valid_and_recovers_in_order(
         sensor = diagnostic(hass, entity_registry, entry)
         assert sensor.state == str(value)
         assert sensor.attributes["temperature_mode"] == "priority"
-        assert sensor.attributes["active_source"] == f"sensor.{source}"
+        assert "active_source" not in sensor.attributes
+        assert f"sensor.{source}" not in str(sensor.attributes)
         assert sensor.attributes["active_source_index"] == index
         assert sensor.attributes["available_sources"] == available
         assert sensor.attributes["feed_status"] == "sent"
@@ -77,7 +78,7 @@ async def test_priority_uses_first_valid_and_recovers_in_order(
         hass.states.async_remove(f"sensor.{name}")
     await _advance(hass, freezer, 119)
     sensor = diagnostic(hass, entity_registry, entry)
-    assert sensor.attributes["active_source"] is None
+    assert "active_source" not in sensor.attributes
     assert sensor.attributes["active_source_index"] is None
     assert sensor.attributes["feed_status"] == "no_reading"
     assert not _commands(mqtt_mock)

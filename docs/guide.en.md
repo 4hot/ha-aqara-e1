@@ -2,7 +2,7 @@
 
 # Aqara E1 for Home Assistant
 
-**User guide · Version 0.5.10** · [MIT license](../LICENSE)
+**User guide · Version 0.5.11** · [MIT license](../LICENSE)
 
 Control one or more [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqtt.io/devices/SRTS-A01.html) devices through Zigbee2MQTT. Create one integration entry per room. Its thermostats share temperature sensors, window contacts and a weekly heating schedule. You can also link their target temperatures, heating modes or both. The setup wizard handles this without YAML or separate automations.
 
@@ -57,7 +57,7 @@ On Home Assistant 2026.10 starting at 2026.10.4, use HACS.
 
 ### Manual installation
 
-1. Download [`aqara-e1-0.5.10.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.10/aqara-e1-0.5.10.zip) from **Releases**. To build it yourself, run `python3 scripts/build.py` from the project root. The build extracts the Home Assistant icons from `assets` and writes the ZIP to `dist/`.
+1. Download [`aqara-e1-0.5.11.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.11/aqara-e1-0.5.11.zip) from **Releases**. To build it yourself, run `python3 scripts/build.py` from the project root. The build extracts the Home Assistant icons from `assets` and writes the ZIP to `dist/`.
 2. Extract the ZIP into your Home Assistant configuration directory. Check that the manifest is at `/config/custom_components/aqara_e1/manifest.json` if your configuration directory is `/config/`.
 3. Restart Home Assistant and [set up a room](#set-up-a-room).
 
@@ -265,7 +265,7 @@ On each E1 device page, **External temperature** shows the calculated room readi
 | Attribute | Meaning |
 | --- | --- |
 | `temperature_mode`, `available_sources` | Selection method and number of valid readings |
-| `active_source`, `active_source_index` | Selected entity and position starting at 1 in backup mode. Empty for averaging or no valid readings |
+| `active_source_index` | Position of the selected sensor in backup order, starting at 1. Empty when averaging or when no readings are valid |
 | `sensor_mode`, `fallback_at` | E1 sensor selection and planned fallback time in UTC |
 | `feed_status` | Per-device status. `sent` means Home Assistant accepted the write. Zigbee delivery still needs separate confirmation |
 
@@ -298,19 +298,27 @@ When you select **Disable** on the room entry, the integration asks each reachab
 
 If a window is open or its state is unknown, the integration leaves the heating paused. **Closing the window while the room is disabled will not restart the heating.** Check **Settings → System → Repairs** for any E1 that needs attention. Verify its sensor selection, preset and target in Zigbee2MQTT. The general log omits the saved heating settings.
 
-Re-enable the room to resume control. If ventilation is still pending, the return delay starts once every window reports closed. If you already resumed heating manually after a confirmed pause, the integration keeps the new target when it sees the closed windows and the new mode. If you leave the room disabled, check that each E1 uses `internal` or has another source of external readings. Restore heating manually only after checking that the windows are closed.
+When you re-enable a room, check the E1 after all windows report closed.
+
+- **Confirmed pause.** If the E1 confirmed the pause before losing contact and still reports the same settings, the normal return delay applies.
+- **Manual change.** If the E1 confirmed the pause and you resumed heating while the room was disabled, the integration keeps your new target. If you switched from **Away** to **Off**, heating stays off.
+- **Uncertain state.** If the E1 never confirmed the pause, or if its target or preset changed while it was off, the integration blocks automatic heating recovery and raises a warning in **Repairs**. Once all windows are closed, manually select the desired mode and target and wait for the E1 to confirm them.
+
+If you leave the room disabled, check that each E1 uses `internal` or has another source of external readings. Restore heating manually only after checking that the windows are closed.
 
 ## Upgrades
 
-To upgrade from **0.1.0–0.5.9**, use the method that manages your current installation.
+To upgrade from **0.1.0–0.5.10**, use the method that manages your current installation.
 
 - **Marketplace**. Open **Settings → Updates** and install the Aqara E1 update.
 - **HACS**. On earlier Home Assistant versions, install the update in HACS.
-- **Manual**. Extract [`aqara-e1-0.5.10.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.10/aqara-e1-0.5.10.zip) into your Home Assistant configuration directory, replacing the integration files.
+- **Manual**. Extract [`aqara-e1-0.5.11.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.11/aqara-e1-0.5.11.zip) into your Home Assistant configuration directory, replacing the integration files.
 
 Check that `custom_components/aqara_e1/` contains `away.py`, `removal.py`, `switch.py`, `frontend/card.js`, `frontend/editor.js` and all three language files under `translations/`. Restart Home Assistant and refresh the dashboard with **Ctrl+F5**.
 
 Existing room entries, sensors, synchronization settings, schedules and intervals are preserved.
+
+**Custom templates in 0.5.11.** The **External temperature** sensor no longer exposes `active_source`. Update templates to compare `active_source_index` with the sensor’s position in the backup list, starting at 1. Check the order under **Temperature**. Each **Heating schedule** switch now lists only its own valve in `members`. For the number of E1s whose identity the integration has verified in this room, use `member_count`. The bundled card still finds the entities automatically. Toggling any of these switches controls the schedule for the whole room.
 
 - Upgrading from 0.1.0 sets the internal sensor fallback delay to 5 minutes. Upgrades from 0.2.0 or later retain your chosen delay.
 - When upgrading from 0.5.0, the formerly ungrouped schedule switch moves to the primary E1 and retains its entity ID. Each additional E1 gets a switch for the same schedule. Existing cards and automations can keep using the original entity.

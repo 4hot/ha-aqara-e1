@@ -16,6 +16,16 @@ def _entity(registry, entry):
     return registry.async_get_entity_id("switch", DOMAIN, f"{entry.entry_id}_schedule")
 
 
+def _members(hass, registry, entry):
+    members = {}
+    for climate, valve in entry.runtime_data.controllers.items():
+        entity_id = registry.async_get_entity_id(
+            "switch", DOMAIN, f"{valve.key}_schedule"
+        )
+        members[climate] = hass.states.get(entity_id).attributes["members"][climate]
+    return members
+
+
 async def _switch(hass, entity_id, enabled):
     await hass.services.async_call(
         "switch",
@@ -60,7 +70,7 @@ async def test_switch_and_editor_share_one_plan(
     def phases():
         return {
             key: member["phase"]
-            for key, member in hass.states.get(switch).attributes["members"].items()
+            for key, member in _members(hass, entity_registry, entry).items()
         }
 
     assert phases() == {FIRST: "manual", SECOND: "paused"}
@@ -179,7 +189,7 @@ async def test_live_lock_binding_on_second_thermostat(hass, mqtt_mock, entity_re
         async_fire_mqtt_message(hass, f"{topic}/child_lock", "LOCK")
         await hass.async_block_till_done()
     schedule = _entity(entity_registry, entry)
-    members = hass.states.get(schedule).attributes["members"]
+    members = _members(hass, entity_registry, entry)
     assert members[FIRST]["child_lock"] == "switch.lock_1"
     lock = members[SECOND]["child_lock"]
     assert lock == "switch.lock_2" and hass.states.is_state(lock, "on")
