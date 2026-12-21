@@ -43,7 +43,7 @@ async def test_localized_menu_and_fields(hass, lang, labels):
     assert (
         recursive_flatten("", source).keys() == recursive_flatten("", localized).keys()
     )
-    for category in ("config", "options", "entity", "selector", "exceptions"):
+    for category in ("config", "options", "entity", "selector", "exceptions", "issues"):
         translations = await async_get_translations(hass, lang, category, [DOMAIN])
         expected = recursive_flatten(
             f"component.{DOMAIN}.{category}.", localized[category]

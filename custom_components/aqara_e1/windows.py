@@ -1,5 +1,6 @@
 """One ventilation cycle per E1, shared by all of its window contacts."""
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from math import isfinite
@@ -26,6 +27,7 @@ class Snapshot:
     preset: str
     temperature: float
     action: str
+    deferred: bool = False
 
 
 def snapshot_store(hass: HomeAssistant, key: str) -> Store:
@@ -37,10 +39,16 @@ class Ventilation:
     """Only confirmed closed contacts permit a return to heating."""
 
     def __init__(
-        self, hass: HomeAssistant, entry: ConfigEntry, climate: str, key: str
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        climate: str,
+        key: str,
+        can_write: Callable[[], bool],
     ) -> None:
         self.hass = hass
         self.climate = climate
+        self._can_write = can_write
         self.contacts = entry.options[CONF_WINDOWS]
         self._states: dict[str, State | None] = {}
         self.action = entry.options[CONF_ACTION]
@@ -137,6 +145,38 @@ class Ventilation:
         self._retry_at = None
         self._unconfirmed = False
 
+    def manually_resumed(self, state: State | None) -> bool:
+        """Respect a manual restart during Disable, before our first retry."""
+        return bool(
+            self.saved
+            and self.saved.deferred
+            and not self._attempts
+            and self.open is False
+            and state
+            and not state.attributes.get("restored")
+            and (
+                (self.saved.action == "off" and state.state == "heat")
+                or (
+                    self.saved.action == "away"
+                    and (
+                        state.state == "off"
+                        or (
+                            state.state == "heat"
+                            and state.attributes.get("preset_mode")
+                            in ("manual", "auto")
+                        )
+                    )
+                )
+            )
+        )
+
+    async def async_finish(self) -> None:
+        """Clear an acknowledged or manually superseded intervention."""
+        self.saved = None
+        self.deadline = None
+        self.reset_attempts()
+        await self.store.async_remove()
+
     def _start_attempt(self, now: datetime) -> bool:
         """Avoid writing an old setpoint forever if the E1 does not confirm."""
         if self._retry_at and now < self._retry_at:
@@ -150,6 +190,10 @@ class Ventilation:
         return True
 
     async def _command(self, service: str, **data) -> None:
+        # A previous service call or snapshot write may have yielded while
+        # MQTT discovery replaced the valve or the room was unloaded.
+        if not self._can_write():
+            return
         await self.hass.services.async_call(
             "climate", service, data, target={"entity_id": self.climate}, blocking=True
         )
@@ -205,10 +249,7 @@ class Ventilation:
         target = saved.temperature if restore_target is None else restore_target
         target_ok = state.attributes.get("temperature") == target
         if mode_ok and preset_ok and target_ok:
-            self.saved = None
-            self.deadline = None
-            self.reset_attempts()
-            await self.store.async_remove()
+            await self.async_finish()
             return
         if not self._start_attempt(now):
             return

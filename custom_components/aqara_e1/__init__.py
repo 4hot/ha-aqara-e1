@@ -7,11 +7,12 @@ from datetime import datetime, timedelta
 from hashlib import sha256
 
 from homeassistant.components import mqtt
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryDisabler
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import (
     async_track_entity_registry_updated_event,
     async_track_point_in_utc_time,
@@ -31,12 +32,14 @@ from .const import (
     CONF_WINDOWS,
     DOMAIN,
 )
+from .discovery import ValveIdentity
 from .panel import async_setup_panel
-from .removal import async_release
+from .removal import async_clear_disabled_issue, async_disable_room, async_release
 from .schedule import (
     ValveSchedule,
     async_disable_programs,
     empty_schedule,
+    manual_target,
     native_state,
     native_switch,
     next_boundary,
@@ -76,11 +79,22 @@ class E1Controller(DataUpdateCoordinator):
         key: str,
         controls: Mapping[str, str],
         temperature: RoomTemperature,
+        online: Callable[[], bool],
     ) -> None:
         super().__init__(hass, _LOGGER, name=DOMAIN, config_entry=entry)
         self.key = key
-        self.feed = TemperatureFeed(hass, controls, temperature)
-        self.windows = Ventilation(hass, entry, controls[CONF_CLIMATE], key)
+        self.identity = ValveIdentity(
+            hass, controls, controls.get(CONF_UNIQUE_ID, entry.unique_id)
+        )
+        self._blocked = False
+        self.feed = TemperatureFeed(hass, controls, temperature, self.identity)
+        self.windows = Ventilation(
+            hass,
+            entry,
+            controls[CONF_CLIMATE],
+            key,
+            lambda: online() and self.identity.matches(),
+        )
         self.schedule = ValveSchedule(
             hass,
             controls[CONF_CLIMATE],
@@ -89,14 +103,48 @@ class E1Controller(DataUpdateCoordinator):
         )
         self._lock = asyncio.Lock()
 
+    @callback
+    def clear_identity_issue(self) -> None:
+        if self._blocked:
+            ir.async_delete_issue(self.hass, DOMAIN, f"identity_{self.key}")
+            self._blocked = False
+
+    @callback
+    def verify_identity(self, room: "Room") -> bool:
+        """Quarantine only the mismatched valve. Discard in-flight sync state."""
+        blocked = not self.identity.matches()
+        if self._blocked != blocked:
+            self.feed.reset()
+            self.windows.reset_attempts()
+            room.sync.reset()
+            if not blocked:
+                self.clear_identity_issue()
+            else:
+                self._blocked = True
+                ir.async_create_issue(
+                    self.hass,
+                    DOMAIN,
+                    f"identity_{self.key}",
+                    is_fixable=False,
+                    severity=ir.IssueSeverity.WARNING,
+                    translation_key="identity",
+                    translation_placeholders={"climate": self.windows.climate},
+                )
+            self.async_update_listeners()
+        return not blocked
+
     async def async_reconcile(self, room: "Room") -> None:
         """A missing or sleeping E1 must not block other radiators."""
         async with self._lock:
-            if room.stopped:
+            if room.stopped or not self.verify_identity(room):
                 return
             if room.connected:
                 try:
                     now = dt_util.utcnow()
+                    state = self.hass.states.get(self.windows.climate)
+                    if self.windows.manually_resumed(state):
+                        self.schedule.accept_override(now, manual_target(state))
+                        await self.windows.async_finish()
                     saved = self.windows.saved
                     restore_target = None
                     if (
@@ -118,40 +166,40 @@ class E1Controller(DataUpdateCoordinator):
                         if self.schedule.plan is not plan:
                             # A new reconciliation was queued during storage I/O.
                             return
-                    if room.stopped or not room.connected:
+                    if not room.online() or not self.verify_identity(room):
                         return
                     await self.windows.async_update(now, restore_target)
                 except (HomeAssistantError, TimeoutError) as err:
-                    _LOGGER.warning(
-                        "Window control for %s: %s", self.windows.climate, err
-                    )
+                    _LOGGER.warning("Window control failed (%s)", type(err).__name__)
+                if not room.online() or not self.verify_identity(room):
+                    return
                 baseline = room.sync.restore(self.windows.climate, dt_util.utcnow())
                 await room.sync.async_apply(self.windows.climate)
 
                 def blocked() -> bool:
                     return (
-                        room.stopped
-                        or not room.connected
+                        not room.online()
+                        or not self.identity.matches()
                         or self.windows.open is not False
                         or self.windows.saved is not None
                         or room.sync.waiting(self.windows.climate)
                     )
 
-                if room.connected and not room.stopped:
+                if room.online() and self.verify_identity(room):
                     try:
                         await self.schedule.async_update(
                             dt_util.utcnow(), blocked, baseline
                         )
                     except (HomeAssistantError, TimeoutError) as err:
                         _LOGGER.warning(
-                            "Schedule for %s: %s", self.windows.climate, err
+                            "Schedule update failed (%s)", type(err).__name__
                         )
-                if room.connected and not room.stopped:
+                if room.online() and self.verify_identity(room):
                     try:
                         await self.feed.async_update(dt_util.utcnow())
                     except (HomeAssistantError, TimeoutError) as err:
                         _LOGGER.warning(
-                            "Temperature feed for %s: %s", self.windows.climate, err
+                            "Temperature feed failed (%s)", type(err).__name__
                         )
                     finally:
                         if not room.stopped:
@@ -174,7 +222,7 @@ class Room:
         self._contacts = entry.options[CONF_WINDOWS]
         self.controllers = {
             controls[CONF_CLIMATE]: E1Controller(
-                hass, entry, key, controls, self.temperature
+                hass, entry, key, controls, self.temperature, self.online
             )
             for key, controls in _members(entry)
         }
@@ -183,6 +231,7 @@ class Room:
             entry.options,
             {name: v.schedule for name, v in self.controllers.items()},
             self._sync_paused,
+            self.trusted,
         )
         self._by_control = {
             entity_id: controller
@@ -199,6 +248,12 @@ class Room:
         self._wake_at: datetime | None = None
         self.stopped = False
         self.connected = False
+
+    def online(self) -> bool:
+        return not self.stopped and self.connected
+
+    def trusted(self, climate: str) -> bool:
+        return self.controllers[climate].identity.matches()
 
     @callback
     def apply_schedule_change(self) -> bool:
@@ -227,32 +282,43 @@ class Room:
         """Provide the real manual setpoint for each thermostat to the editor."""
         members = []
         for entity_id, valve in self.controllers.items():
-            state = self.hass.states.get(entity_id)
+            trusted = self.trusted(entity_id)
+            state = self.hass.states.get(entity_id) if trusted else None
             saved = valve.windows.saved
             fallback = saved.temperature if saved and saved.preset == "manual" else None
             members.append(
                 {
                     "name": state.name if state else entity_id,
                     "entity_id": entity_id,
-                    "manual": valve.schedule.manual_celsius(fallback),
-                    "native": native_state(self.hass, entity_id),
-                    "native_entity_id": native_switch(self.hass, entity_id),
+                    "manual": valve.schedule.manual_celsius(fallback)
+                    if trusted
+                    else None,
+                    "native": native_state(self.hass, entity_id) if trusted else None,
+                    "native_entity_id": native_switch(self.hass, entity_id)
+                    if trusted
+                    else None,
                 }
             )
         return members
 
     def can_enable_schedule(self) -> bool:
-        return (
-            not self.stopped
-            and self.connected
-            and all(
-                native_state(self.hass, name) is not None for name in self.controllers
-            )
+        return self.online() and all(
+            self.trusted(name) and native_state(self.hass, name) is not None
+            for name in self.controllers
         )
 
-    async def async_disable_native(self) -> bool:
+    async def async_disable_native(
+        self,
+        *,
+        valid: Callable[[], bool] = lambda: True,
+        outcomes: dict[str, str] | None = None,
+    ) -> bool:
         return self.can_enable_schedule() and await async_disable_programs(
-            self.hass, list(self.controllers)
+            self.hass,
+            list(self.controllers),
+            owns=lambda name: self.online() and self.trusted(name),
+            valid=valid,
+            outcomes=outcomes,
         )
 
     def _sync_paused(self) -> bool:
@@ -263,6 +329,7 @@ class Room:
             or any(
                 valve.windows.saved is not None or valve.windows.open
                 for valve in self.controllers.values()
+                if not valve._blocked
             )
         )
 
@@ -298,6 +365,8 @@ class Room:
     @callback
     def _stop(self) -> None:
         self.stopped = True
+        for valve in self.controllers.values():
+            valve.clear_identity_issue()
         if self._cancel_deadline:
             self._cancel_deadline()
             self._cancel_deadline = None
@@ -336,9 +405,18 @@ class Room:
     @callback
     def _renamed(self, event) -> None:
         """Follow both primary and additional MQTT controls and shared inputs."""
-        if not (old := event.data.get("old_entity_id")):
+        if self.stopped:
             return
         new = event.data["entity_id"]
+        if not (old := event.data.get("old_entity_id")):
+            if (valve := self._by_control.get(new)) and valve.verify_identity(self):
+                self._dispatch(valve)
+            return
+        if (valve := self._by_control.get(old)) and not valve.identity.matches(
+            old, new
+        ):
+            valve.verify_identity(self)
+            return
         if old.startswith("switch."):
             self.hass.config_entries.async_schedule_reload(self._entry.entry_id)
             return
@@ -364,7 +442,11 @@ class Room:
     def _reported(self, event) -> None:
         """A rapid reversal can confirm external without changing HA's cached state."""
         valve = self._by_control[event.data["entity_id"]]
-        if not self.stopped and valve.feed.acknowledge(event.data["new_state"]):
+        if (
+            self.online()
+            and valve.verify_identity(self)
+            and valve.feed.acknowledge(event.data["new_state"])
+        ):
             self._dispatch(valve)
 
     @callback
@@ -373,6 +455,8 @@ class Room:
             return
         entity_id = event.data["entity_id"]
         if valve := self._by_control.get(entity_id):
+            if not valve.verify_identity(self):
+                return
             if entity_id == valve.feed.select:
                 valve.feed.acknowledge(event.data.get("new_state"))
             elif entity_id == valve.windows.climate:
@@ -470,6 +554,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: E1Entry) -> bool:
     entry.runtime_data = Room(hass, entry)
     await entry.runtime_data.async_start()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    for valve in entry.runtime_data.controllers.values():
+        async_clear_disabled_issue(hass, valve.key)
     entry.async_on_unload(entry.add_update_listener(_reload))
     return True
 
@@ -485,6 +571,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: E1Entry) -> bool:
         return False
     entry.runtime_data._stop()
     await entry.runtime_data.async_release_removed()
+    if entry.disabled_by is ConfigEntryDisabler.USER:
+        await async_disable_room(hass, entry, _members(entry))
     return True
 
 

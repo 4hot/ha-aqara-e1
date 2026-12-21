@@ -104,7 +104,11 @@ async function openEditor(t, { language = "ru", width = 770, dark = false, data 
           window.calls.push(structuredClone(message));
           if (message.type === get) return structuredClone(data);
           if (message.type !== save) throw Error(message.type);
-          if (fail) throw { code: fail, message: "Internal server message" };
+          if (fail) {
+            const error = typeof fail === "string" ? { code: fail } : fail;
+            fail = null;
+            throw { message: "Internal server message", ...error };
+          }
           const members = data.members.map((m) => {
             if (!message.schedule.enabled || m.native !== true) return m;
             window.hass.states[m.native_entity_id] = { state: "off" };
@@ -347,6 +351,101 @@ describe("Aqara E1 schedule editor", () => {
     await page.locator("#e1-save").click();
     assert.ok(await page.locator("#e1-warning").isHidden());
     assert.match(await page.locator("#e1-status").innerText(), /График сохранён/);
+  });
+
+  for (const [language, heading, restored, unconfirmed, retry] of [
+    ["ru", "График комнаты не сохранён", "снова включён", "отключения", "повторите попытку"],
+    ["uk", "Графік кімнати не збережено", "знову ввімкнено", "вимкнення", "повторіть спробу"],
+    ["en", "Room schedule not saved", "turned back on", "turned off", "trying again"],
+  ]) {
+    test(language + " – partial switch recovery identifies both E1s and preserves edits for retry", async (t) => {
+      const data = {
+        ...room,
+        schedule: { ...schedule, enabled: false },
+        members: room.members.map((m) => ({ ...m, native: true })),
+      };
+      const fail = {
+        code: "native_active",
+        members: { "climate.t3": "unconfirmed", "climate.t2": "restored", "climate.other": "changed" },
+      };
+      const page = await openEditor(t, { data, fail, language, width: 320 });
+      await page.locator("#e1-enabled").check();
+      await rows(page).last().locator(".trash").click();
+      await page.locator("#e1-save").click();
+      const error = page.locator("#e1-error");
+      assert.equal(await error.locator("strong").innerText(), heading);
+      assert.deepEqual(await error.locator("dt").allTextContents(), ["t2", "t3"]);
+      assert.ok((await error.locator("dd").first().innerText()).includes(restored));
+      assert.ok((await error.locator("dd").last().innerText()).includes(unconfirmed));
+      assert.ok((await error.locator(".advice").innerText()).includes(retry));
+      assert.doesNotMatch(await error.innerText(), /Internal server message|climate.other/);
+      assert.ok(await error.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+      assert.ok(await page.locator("#e1-warning").isHidden());
+      await page.evaluate(() => {
+        hass.states["switch.t3_schedule"] = { state: "off" };
+        editor.hass = hass;
+      });
+      assert.ok(await error.isVisible());
+      assert.equal(await rows(page).count(), 1);
+      assert.equal((await calls(page)).length, 2, "No automatic retry");
+      await page.locator("#e1-save").click();
+      assert.ok(await error.isHidden());
+      const requests = await calls(page);
+      assert.equal(requests.length, 3);
+      assert.deepEqual(requests[2], requests[1]);
+      assert.deepEqual(requests[2].schedule.week[2], [schedule.week[2][0]]);
+    });
+  }
+
+  test("An unconfirmed rollback uses plain text, distinguishes repeated names and keeps the draft", async (t) => {
+    const name = "Valve <b>Bedroom</b>";
+    const data = {
+      ...room,
+      members: room.members.map((m, i) => ({ ...m, name, native: i === 1 })),
+    };
+    const fail = {
+      code: "unavailable",
+      members: { "climate.t2": "unchanged", "climate.t3": "restore_failed" },
+    };
+    const page = await openEditor(t, { data, fail, language: "en", width: 390 });
+    await rows(page).last().locator(".trash").click();
+    await page.locator("#e1-save").click();
+    const error = page.locator("#e1-error");
+    assert.deepEqual(await error.locator("dt").allTextContents(), [
+      name + " (climate.t2)",
+      name + " (climate.t3)",
+    ]);
+    assert.equal(await error.locator("b").count(), 0);
+    assert.match(await error.locator("dd").first().innerText(), /already off/);
+    assert.match(await error.locator("dd").last().innerText(), /manually/);
+    await page.evaluate(() => {
+      editor.hass = { ...hass, language: "uk" };
+    });
+    assert.match(await error.locator("dd").last().innerText(), /вручну/);
+    assert.equal(await rows(page).count(), 1);
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await page.locator("#e1-reload").click();
+    assert.equal((await calls(page)).length, 2);
+    assert.ok(await error.isVisible());
+  });
+
+  test("A conflict with switch outcomes still requires a reload before saving", async (t) => {
+    const fail = {
+      code: "conflict",
+      members: { "climate.t2": "changed", "climate.t3": "unavailable" },
+    };
+    const page = await openEditor(t, { fail, language: "en" });
+    await rows(page).last().locator(".trash").click();
+    await page.locator("#e1-save").click();
+    const error = page.locator("#e1-error");
+    assert.match(await error.locator("dd").first().innerText(), /changed during the save/);
+    assert.match(await error.locator("dd").last().innerText(), /connection/);
+    assert.match(await error.locator(".advice").innerText(), /Reload/);
+    assert.ok(await page.locator("#e1-save").isDisabled());
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.locator("#e1-reload").click();
+    await error.waitFor({ state: "hidden" });
+    assert.equal(await rows(page).count(), 2);
   });
 
   test("A concurrent change offers reload and never retries a stale save", async (t) => {

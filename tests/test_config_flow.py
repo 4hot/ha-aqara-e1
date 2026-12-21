@@ -415,6 +415,95 @@ async def test_independent_sync_settings(hass, pair):
     assert entry.options["extra_thermostats"] == [SECOND_DEVICE]
 
 
+def replace_extra(hass, device_registry, entity_registry):
+    """MQTT discovery gives a different E1 every old entity ID."""
+    for name in (EXTRA, "select.source2", "number.reading2", "binary_sensor.built_in2"):
+        entity_registry.async_remove(name)
+    register(hass, device_registry, entity_registry, "0xabcd", "2")
+    assert entity_registry.async_get(EXTRA).unique_id == "0xabcd_climate_zigbee2mqtt"
+
+
+async def test_preselected_replacement_requires_explicit_rebind(
+    hass, pair, device_registry, entity_registry
+):
+    """Changing sync must not adopt a new valve or discard a pending restore."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="0x1234_climate_zigbee2mqtt",
+        data={"climate": PRIMARY},
+        options={**TEMPERATURE, "extra_thermostats": [SECOND_DEVICE]},
+    )
+    entry.add_to_hass(hass)
+    controller = Mock()
+    entry.runtime_data = Mock(controllers={EXTRA: controller})
+    replace_extra(hass, device_registry, entity_registry)
+    step = await section(hass, entry, "thermostats")
+    submit = hass.config_entries.options.async_configure
+    change_sync = {"extra_thermostats": [EXTRA], "sync_mode": True}
+    for saved, active, expected in (
+        (object(), False, "active_ventilation"),
+        (None, True, "active_schedule"),
+        (None, False, "replaced_thermostat"),
+    ):
+        controller.windows.saved = saved
+        controller.schedule.active = active
+        result = await submit(step["flow_id"], change_sync.copy())
+        assert result["errors"] == {"extra_thermostats": expected}
+        assert entry.options == {**TEMPERATURE, "extra_thermostats": [SECOND_DEVICE]}
+
+    # Neither a ventilation snapshot nor a pending interval can resolve on a
+    # permanently replaced E1. Explicit removal must still be possible.
+    controller.windows.saved = object()
+    controller.schedule.active = True
+    await submit(step["flow_id"], {"extra_thermostats": []})
+    assert entry.options["extra_thermostats"] == []
+    entry.runtime_data.controllers = {}  # simulate the successful room reload
+    step = await section(hass, entry, "thermostats")
+    result = await submit(step["flow_id"], change_sync.copy())
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert entry.options["extra_thermostats"] == [
+        {**SECOND_DEVICE, "unique_id": "0xabcd_climate_zigbee2mqtt"}
+    ]
+
+
+async def test_extra_replaced_while_picker_open(
+    hass, pair, device_registry, entity_registry
+):
+    """A first-time selection authorizes only the E1 shown in that form."""
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="0x1234_climate_zigbee2mqtt",
+        data={"climate": PRIMARY},
+        options=TEMPERATURE,
+    )
+    entry.add_to_hass(hass)
+    step = await section(hass, entry, "thermostats")
+    replace_extra(hass, device_registry, entity_registry)
+    result = await hass.config_entries.options.async_configure(
+        step["flow_id"], {"extra_thermostats": [EXTRA]}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "settings_changed"
+    assert entry.options == TEMPERATURE
+
+
+async def test_replaced_primary_is_not_rebound_by_sync_settings(hass, pair):
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id="0xdead_climate_zigbee2mqtt",
+        data={"climate": PRIMARY},
+        options={**TEMPERATURE, "extra_thermostats": [SECOND_DEVICE]},
+    )
+    entry.add_to_hass(hass)
+    step = await section(hass, entry, "thermostats")
+    result = await hass.config_entries.options.async_configure(
+        step["flow_id"], {"extra_thermostats": [EXTRA], "sync_temperature": True}
+    )
+    assert result["errors"] == {"extra_thermostats": "missing_controls"}
+    assert entry.unique_id == "0xdead_climate_zigbee2mqtt"
+    assert entry.options == {**TEMPERATURE, "extra_thermostats": [SECOND_DEVICE]}
+
+
 async def test_options_cannot_take_another_rooms_secondary(hass, pair):
     entry = MockConfigEntry(
         domain=DOMAIN, unique_id="0x1234_climate_zigbee2mqtt", data={"climate": PRIMARY}

@@ -1,11 +1,13 @@
-"""One bounded handoff per removed E1. Never leave a background controller."""
+"""One bounded handoff per removed or deliberately disabled E1."""
 
 import asyncio
 import logging
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
+from dataclasses import asdict, replace
 from math import isfinite
 
 from homeassistant.components import mqtt
+from homeassistant.config_entries import ConfigEntry, ConfigEntryDisabler
 from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.exceptions import HomeAssistantError
@@ -19,6 +21,7 @@ from .const import (
     CONF_EXTRA_THERMOSTATS,
     CONF_SELECT,
     CONF_UNIQUE_ID,
+    CONF_WINDOWS,
     DOMAIN,
 )
 from .discovery import mqtt_sibling
@@ -36,16 +39,25 @@ def _live(hass: HomeAssistant, name: str) -> State | None:
     return state
 
 
-def _devices(hass: HomeAssistant, uid: str | None) -> tuple[str, str] | None:
+def _devices(
+    hass: HomeAssistant, uid: str | None, disabling: ConfigEntry | None
+) -> tuple[str, str] | None:
     """Never send commands to a replacement or to another room's thermostat."""
-    if not uid or any(
-        entry.unique_id == uid
+    if not uid or (
+        disabling is not None and disabling.disabled_by is not ConfigEntryDisabler.USER
+    ):
+        return None
+    owners = [
+        entry
+        for entry in hass.config_entries.async_entries(DOMAIN)
+        if entry.unique_id == uid
         or any(
             member.get(CONF_UNIQUE_ID) == uid
             for member in entry.options.get(CONF_EXTRA_THERMOSTATS, [])
         )
-        for entry in hass.config_entries.async_entries(DOMAIN)
-    ):
+    ]
+    # Disabling leaves the owning entry in the registry. Deletion removes it.
+    if owners != ([disabling] if disabling is not None else []):
         return None
     registry = er.async_get(hass)
     climate = registry.async_get_entity_id("climate", "mqtt", uid)
@@ -79,11 +91,15 @@ async def _handoff(
     saved: Snapshot | None,
     record: TemporaryTarget | None,
     target: float | None,
+    disabling: ConfigEntry | None,
 ) -> bool:
     """Switch probes, then undo only a recognizable temporary intervention."""
 
     def available() -> bool:
-        return mqtt.is_connected(hass) and _devices(hass, uid) == (climate, source)
+        return mqtt.is_connected(hass) and _devices(hass, uid, disabling) == (
+            climate,
+            source,
+        )
 
     def safe() -> bool:
         return (
@@ -115,8 +131,12 @@ async def _handoff(
                 blocking=True,
             )
             while not ((probe := _live(hass, source)) and probe.state == "internal"):
+                if not available():
+                    return False
                 await changed.wait()
                 changed.clear()
+        if not available():
+            return False
         if target is None:
             return not saved and not record
 
@@ -190,14 +210,46 @@ async def _handoff(
         unsub()
 
 
+@callback
+def async_clear_disabled_issue(hass: HomeAssistant, key: str) -> None:
+    """A reloaded or permanently removed room no longer needs this warning."""
+    ir.async_delete_issue(hass, DOMAIN, f"disable_recovery_{key}")
+
+
+async def async_disable_room(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    members: Iterable[tuple[str, Mapping[str, str]]],
+) -> None:
+    """Wait for each stopped controller's last write before releasing its valve."""
+    controllers = {v.key: v for v in entry.runtime_data.controllers.values()}
+
+    async def disable(key: str, controls: Mapping[str, str]) -> None:
+        async with controllers[key]._lock:
+            await async_release(
+                hass,
+                key,
+                controls,
+                controls.get(CONF_UNIQUE_ID, entry.unique_id),
+                entry.options[CONF_WINDOWS],
+                disabling=entry,
+            )
+
+    await asyncio.gather(
+        *(disable(key, controls) for key, controls in members if key in controllers)
+    )
+
+
 async def async_release(
     hass: HomeAssistant,
     key: str,
     controls: Mapping[str, str],
     uid: str | None,
     contacts: list[str],
+    *,
+    disabling: ConfigEntry | None = None,
 ) -> None:
-    """HA removes the entry before invoking its remove hook, even on failure."""
+    """Leave no listener running once control passes back to the device."""
     windows, schedule = snapshot_store(hass, key), schedule_store(hass, key)
     climate, source = controls[CONF_CLIMATE], controls[CONF_SELECT]
     saved = record = target = None
@@ -210,15 +262,26 @@ async def async_release(
             record = TemporaryTarget(**data)
             if not saved or saved.preset == "manual":
                 target = record.manual
-        if devices := _devices(hass, uid):
+        if devices := _devices(hass, uid, disabling):
             climate, source = devices
             async with asyncio.timeout(_CONFIRM_SECONDS):
                 confirmed = await _handoff(
-                    hass, uid, climate, source, contacts, saved, record, target
+                    hass,
+                    uid,
+                    climate,
+                    source,
+                    contacts,
+                    saved,
+                    record,
+                    target,
+                    disabling,
                 )
-    except (TimeoutError, HomeAssistantError, KeyError, ValueError, TypeError) as err:
-        _LOGGER.warning("Removing %s: %s", climate, err)
+    except (TimeoutError, HomeAssistantError, KeyError, ValueError, TypeError):
+        # Service exception text may itself contain room identifiers and setpoints.
+        confirmed = False
 
+    if disabling is None or confirmed:
+        async_clear_disabled_issue(hass, key)
     if not confirmed:
         details = {
             "climate": climate,
@@ -229,19 +292,38 @@ async def async_release(
             if type(target) in (int, float) and isfinite(target)
             else "—",
         }
-        _LOGGER.warning("Check E1 settings after removal: %s", details)
-        # A persistent issue preserves recovery information even after a restart.
-        # Linking it to the removed entry would immediately delete the issue.
+        _LOGGER.warning("Aqara E1 handoff incomplete. See Home Assistant Repairs")
+        # HA hides issues tied to disabled entries and deletes them on removal.
+        issue = "disable_recovery" if disabling is not None else "removal_recovery"
         ir.async_create_issue(
             hass,
             DOMAIN,
-            f"removal_recovery_{key}",
+            f"{issue}_{key}",
             is_fixable=False,
             is_persistent=True,
             severity=ir.IssueSeverity.WARNING,
-            translation_key="removal_recovery",
+            translation_key=issue,
             translation_placeholders=details,
         )
+        if disabling is not None:
+            # The next enable can resume this cycle after reliable window reports.
+            # Only a confirmed pause can subsequently be recognized as a
+            # manual restart. Do not infer this from a failed partial restore.
+            if (
+                saved
+                and _devices(hass, uid, disabling) == (climate, source)
+                and (current := _live(hass, climate))
+                and (
+                    (saved.action == "off" and current.state == "off")
+                    or (
+                        saved.action == "away"
+                        and current.state == "heat"
+                        and current.attributes.get("preset_mode") == "away"
+                    )
+                )
+            ):
+                await windows.async_save(asdict(replace(saved, deferred=True)))
+            return
     # Never replay a stale cycle if this member is added again later.
     await windows.async_remove()
     await schedule.async_remove()

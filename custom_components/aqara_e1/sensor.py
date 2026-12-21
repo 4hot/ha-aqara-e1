@@ -25,7 +25,11 @@ async def async_setup_entry(
     registry = er.async_get(hass)
     sensors: list[E1Sensor] = []
     for climate_id, controller in entry.runtime_data.controllers.items():
-        device = thermostat_device(hass, climate_id)
+        device = (
+            thermostat_device(hass, climate_id)
+            if controller.identity.matches()
+            else None
+        )
         if device:
             # 0.1.0 used DeviceInfo, which could create a duplicate in HA 2026.12.
             async_remove_helper_devices(
@@ -51,6 +55,10 @@ class E1Sensor(CoordinatorEntity[E1Controller], SensorEntity):
     """Base class for push updates from one controller."""
 
     _attr_has_entity_name = True
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.coordinator.identity.matches()
 
     def __init__(
         self, controller: E1Controller, device: dr.AnyDeviceEntry | None

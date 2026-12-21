@@ -53,8 +53,27 @@ def climate(hass, mode="heat", preset="auto", temperature=21.5):
 
 
 @pytest.fixture
-async def room(hass, mqtt_mock, freezer, entity_registry):
+async def room(hass, mqtt_mock, freezer, entity_registry, device_registry):
     """Five windows, one temperature sensor and an E1 in scheduled mode."""
+    [broker] = hass.config_entries.async_entries(mqtt.DOMAIN)
+    device = device_registry.async_get_or_create(
+        config_entry_id=broker.entry_id,
+        identifiers={("mqtt", "zigbee2mqtt_0x1234")},
+        model_id="SRTS-A01",
+    )
+    for domain, feature, name in (
+        ("climate", "climate", "trv"),
+        ("select", "sensor", "source"),
+        ("number", "external_temperature_input", "input"),
+    ):
+        entity_registry.async_get_or_create(
+            domain,
+            "mqtt",
+            f"0x1234_{feature}_zigbee2mqtt",
+            suggested_object_id=name,
+            device_id=device.id,
+            config_entry=broker,
+        )
     sensor = entity_registry.async_get_or_create(
         "sensor", "test", "desk", suggested_object_id="desk"
     )
@@ -78,6 +97,7 @@ async def room(hass, mqtt_mock, freezer, entity_registry):
     entry = MockConfigEntry(
         domain=DOMAIN,
         title="E1",
+        unique_id="0x1234_climate_zigbee2mqtt",
         data={
             "climate": CLIMATE,
             "sensor_select": "select.source",

@@ -190,7 +190,7 @@ async def test_removed_entry_never_targets_a_replacement(
     assert _issue(hass, entry.entry_id).is_persistent
 
 
-async def test_handoff_failure_preserves_settings(hass, mqtt_mock):
+async def test_handoff_failure_preserves_settings(hass, mqtt_mock, caplog):
     """A write error must not discard the only copy of the user's target."""
     entry = await _setup_e1(hass, mqtt_mock, "off", schedule=PLAN)
     await _report(hass, "external", target=21)
@@ -199,7 +199,7 @@ async def test_handoff_failure_preserves_settings(hass, mqtt_mock):
 
     async def fail_setpoint(topic, payload, *args, **kwargs):
         if topic == f"{SET}/occupied_heating_setpoint":
-            raise HomeAssistantError("Disconnected during write")
+            raise HomeAssistantError("Disconnected during write to private-room")
         await respond(topic, payload)
 
     mqtt_mock.async_publish.side_effect = fail_setpoint
@@ -208,6 +208,16 @@ async def test_handoff_failure_preserves_settings(hass, mqtt_mock):
     assert (
         _issue(hass, entry.entry_id).translation_placeholders["temperature"]
         == "22.5 °C"
+    )
+    warnings = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "custom_components.aqara_e1.removal"
+    ]
+    assert len(warnings) == 1 and "Repairs" in warnings[0]
+    assert all(
+        detail not in warnings[0]
+        for detail in ("private-room", "radiator", "22.5", "preset", "mode")
     )
 
 

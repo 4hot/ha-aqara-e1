@@ -141,27 +141,47 @@ def _resolve(
         if thermostat.unique_id in used_ids or entity_id in used_entities:
             return [], "already_configured"
         devices.append(controls)
-    if entry and entry.unique_id and entry.unique_id != devices[0][CONF_UNIQUE_ID]:
+    if entry is None:
+        return devices, None
+    if entry.unique_id and entry.unique_id != devices[0][CONF_UNIQUE_ID]:
         return [], "missing_controls"
-    if entry and entry.options.get(CONF_SCHEDULE, {}).get("enabled"):
-        existing = {
-            member[CONF_UNIQUE_ID]
-            for member in entry.options.get(CONF_EXTRA_THERMOSTATS, [])
-        }
-        if any(
-            member[CONF_UNIQUE_ID] not in existing
-            and native_state(hass, member[CONF_CLIMATE]) is not False
-            for member in devices[1:]
-        ):
-            return [], "native_schedule"
-    if entry and (runtime := getattr(entry, "runtime_data", None)):
+
+    # A name can be reused by MQTT discovery while the room still owns the
+    # original valve's saved ventilation and heating settings.
+    existing = {
+        member[CONF_CLIMATE]: member[CONF_UNIQUE_ID]
+        for member in entry.options.get(CONF_EXTRA_THERMOSTATS, [])
+    }
+    requested = {d[CONF_CLIMATE]: d[CONF_UNIQUE_ID] for d in devices[1:]}
+    if runtime := getattr(entry, "runtime_data", None):
         for name, controller in runtime.controllers.items():
-            if name in selected:
+            if name == selected[0] or existing.get(name) in requested.values():
+                continue
+            # A quarantined valve cannot finish an active restore. Allow only an
+            # explicit removal if discovery confirms a different E1 at this ID.
+            # async_release looks up the original UID and leaves a Repair when
+            # the original valve cannot be reached.
+            if (
+                name not in requested
+                and (current := thermostats.get(name))
+                and existing.get(name) != current.unique_id
+            ):
                 continue
             if controller.windows.saved is not None:
                 return [], "active_ventilation"
             if controller.schedule.active:
                 return [], "active_schedule"
+    # Saving a pre-filled list (e.g. to change sync) must never adopt a new
+    # physical E1. Remove the old binding first, then explicitly add the new one.
+    if any(
+        existing[name] != requested[name] for name in existing.keys() & requested.keys()
+    ):
+        return [], "replaced_thermostat"
+    if entry.options.get(CONF_SCHEDULE, {}).get("enabled") and any(
+        uid not in existing.values() and native_state(hass, name) is not False
+        for name, uid in requested.items()
+    ):
+        return [], "native_schedule"
     return devices, None
 
 
@@ -411,6 +431,7 @@ class AqaraE1OptionsFlow(config_entries.OptionsFlow):
     """Edit one section at a time without overwriting the rest of the room."""
 
     _original: dict[str, Any]
+    _offered: dict[str, str]
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -476,6 +497,12 @@ class AqaraE1OptionsFlow(config_entries.OptionsFlow):
                 )
                 if error:
                     errors[CONF_EXTRA_THERMOSTATS] = error
+                elif any(
+                    self._offered.get(device[CONF_CLIMATE]) != device[CONF_UNIQUE_ID]
+                    for device in devices[1:]
+                ):
+                    # A new selection also needs to match the valve the user saw.
+                    return self.async_abort(reason="settings_changed")
                 else:
                     user_input[CONF_EXTRA_THERMOSTATS] = devices[1:]
             if not errors:
@@ -490,6 +517,9 @@ class AqaraE1OptionsFlow(config_entries.OptionsFlow):
             self._original = current
             user_input = dict(entry.options)
             if section == "thermostats":
+                self._offered = {
+                    name: valve.unique_id for name, valve in thermostats.items()
+                }
                 user_input[CONF_EXTRA_THERMOSTATS] = [
                     item[CONF_CLIMATE]
                     for item in entry.options.get(CONF_EXTRA_THERMOSTATS, [])

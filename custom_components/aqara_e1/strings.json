@@ -144,7 +144,8 @@
       "already_configured": "A selected thermostat already belongs to a room. Remove it from this selection or edit its existing room.",
       "active_ventilation": "Wait until the thermostat restores its heating settings after airing before removing it from this room.",
       "active_schedule": "Wait for the thermostat to return to its manual temperature before removing it from this room.",
-      "native_schedule": "This thermostat's built-in schedule is on or unavailable. Turn off the room schedule in the editor before adding the thermostat."
+      "native_schedule": "This thermostat's built-in schedule is on or unavailable. Turn off the room schedule in the editor before adding the thermostat.",
+      "replaced_thermostat": "Another E1 now uses a saved entity ID. Remove the old thermostat from this list, save, then reopen the settings and select the replacement."
     },
     "abort": {
       "settings_changed": "This section changed while you were editing it. Reopen the room settings to see the latest values."
@@ -188,6 +189,14 @@
     "removal_recovery": {
       "title": "Check {climate} after removal",
       "description": "Aqara E1 could not safely confirm every setting on `{climate}`. Automatic control has stopped. Check the valve and set `{sensor}` to `internal` if no other controller supplies an external temperature. Once all windows are closed, check the saved heating mode ({mode}), preset ({preset}) and target ({temperature}). A dash means no value was saved. Keep any later manual changes."
+    },
+    "identity": {
+      "title": "Check the identity of {climate}",
+      "description": "Aqara E1 paused control of `{climate}` because its MQTT identity or linked controls could not be verified. Check discovery in Zigbee2MQTT. Control resumes when the original thermostat returns. For a replacement, review your room’s thermostats and add the new device explicitly."
+    },
+    "disable_recovery": {
+      "title": "Check {climate} while the room is disabled",
+      "description": "The room is disabled. Check `{climate}` and set `{sensor}` to `internal` if no other controller supplies readings. Automatic control is paused. Re-enable the room to resume. Before restoring heat manually, verify that all windows are closed. Saved mode {mode}, preset {preset}, target {temperature}. A dash means no value was saved. Keep any later manual changes."
     }
   }
 }

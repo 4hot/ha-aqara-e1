@@ -97,7 +97,7 @@ async def test_card_switch_on_each_valve(hass, mqtt_mock, entity_registry):
         assert attrs["can_enable"] is True
         assert attrs["sync_temperature"] is True
         assert attrs["sync_mode"] is False
-        assert attrs["windows"] == ["binary_sensor.window"]
+        assert "windows" not in attrs
         assert attrs["members"] == members
         member = members[climate]
         assert member["phase"] == "disabled"

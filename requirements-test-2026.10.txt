@@ -2,3 +2,5 @@ homeassistant==2026.10.4
 pytest-homeassistant-custom-component==0.13.375
 aiohasupervisor==0.6.0
 paho-mqtt==2.1.0
+# These HA test helpers patch habluetooth.util.recover_adapter, removed in 10.x.
+habluetooth==9.0.0

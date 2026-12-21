@@ -55,10 +55,12 @@ class RoomSync:
         options: Mapping,
         members: Mapping[str, ValveSchedule],
         paused: Callable[[], bool],
+        trusted: Callable[[str], bool],
     ) -> None:
         self.hass = hass
         self._members = members
         self._paused = paused
+        self._trusted = trusted
         self._keys = []
         if options.get(CONF_SYNC_MODE):
             self._keys.extend(("hvac_mode", "preset_mode"))
@@ -147,7 +149,7 @@ class RoomSync:
                 continue
             transition.reset()
             new = self.hass.states.get(source)
-            if not self._paused() and _available(new):
+            if not self._paused() and self._trusted(source) and _available(new):
                 generated = self._members[source].observe(old, new, paused=False)
                 self._mirror(source, old, new, generated, None, dial_only=True)
 
@@ -202,7 +204,11 @@ class RoomSync:
             self._pending[source].pop(key, None)
         peers = set()
         for target in self._members:
-            if target != source and _available(self.hass.states.get(target)):
+            if (
+                target != source
+                and self._trusted(target)
+                and _available(self.hass.states.get(target))
+            ):
                 if "temperature" in changes and self._away[target].dial_from:
                     # This edit is newer than the unconfirmed dial report.
                     self._away[target].reset()
@@ -258,7 +264,7 @@ class RoomSync:
                 return
             value = pending.pop(key)
             state = self.hass.states.get(target)
-            if not _available(state):
+            if not self._trusted(target) or not _available(state):
                 pending.clear()
                 return
             outstanding = self._outstanding(target, key)
@@ -286,4 +292,4 @@ class RoomSync:
                 )
             except (HomeAssistantError, TimeoutError) as err:
                 outstanding.pop(value, None)
-                _LOGGER.warning("Room sync for %s (%s): %s", target, key, err)
+                _LOGGER.warning("Room sync failed for %s (%s)", key, type(err).__name__)

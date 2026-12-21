@@ -8,6 +8,7 @@ from weakref import WeakValueDictionary
 import probatio
 from homeassistant.components import panel_custom, websocket_api
 from homeassistant.components.http import StaticPathConfig
+from homeassistant.components.websocket_api.messages import error_message
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
@@ -139,30 +140,41 @@ async def _save(
         # Disabling the plan must remain possible when a valve is offline.
         if schedule["enabled"]:
             room = entry.runtime_data
+            outcomes: dict[str, str] = {}
+
+            def valid() -> bool:
+                return (
+                    hass.config_entries.async_get_entry(entry.entry_id) is entry
+                    and entry.state is ConfigEntryState.LOADED
+                    and entry.runtime_data is room
+                    and _version(entry) == msg["version"]
+                )
+
+            def reject(code: str, message: str) -> None:
+                # The editor localizes these machine-readable results by member.
+                reply = error_message(msg["id"], code, message)
+                reply["error"]["members"] = outcomes
+                connection.send_message(reply)
+
             try:
                 if not room.can_enable_schedule():
-                    connection.send_error(
-                        msg["id"], "unavailable", "Check MQTT switches"
-                    )
+                    for member in room.schedule_members():
+                        if not room.connected or member["native"] is None:
+                            outcomes[member["entity_id"]] = "unavailable"
+                    reject("unavailable", "Check MQTT switches")
                     return
-                if not await room.async_disable_native():
-                    connection.send_error(
-                        msg["id"], "native_active", "Built-in schedule still active"
-                    )
-                    return
-            except (HomeAssistantError, TimeoutError):
-                connection.send_error(
-                    msg["id"], "unavailable", "Thermostat unavailable"
+                confirmed = await room.async_disable_native(
+                    valid=valid, outcomes=outcomes
                 )
+            except (HomeAssistantError, TimeoutError):
+                reject("unavailable", "Thermostat unavailable")
                 return
 
-            if (
-                hass.config_entries.async_get_entry(entry.entry_id) is not entry
-                or entry.state is not ConfigEntryState.LOADED
-                or entry.runtime_data is not room
-                or _version(entry) != msg["version"]
-            ):
-                connection.send_error(msg["id"], "conflict", "Room changed during save")
+            if not valid():
+                reject("conflict", "Room changed during save")
+                return
+            if not confirmed:
+                reject("native_active", "Could not disable all built-in schedules")
                 return
 
         hass.config_entries.async_update_entry(

@@ -2,12 +2,14 @@
 
 import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from math import isfinite
 
 from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant, State, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.storage import Store
@@ -91,43 +93,139 @@ def native_switch(hass: HomeAssistant, climate: str) -> str | None:
 
 def native_state(hass: HomeAssistant, climate: str) -> bool | None:
     """None means we cannot confirm who controls this radiator."""
+    valve = hass.states.get(climate)
+    if (
+        not valve
+        or valve.state in ("unavailable", "unknown")
+        or valve.attributes.get("restored")
+    ):
+        return None
     entity_id = native_switch(hass, climate)
     state = hass.states.get(entity_id) if entity_id else None
-    if not state or state.attributes.get("restored"):
+    if (
+        not state
+        or state.attributes.get("restored")
+        or state.attributes.get("assumed_state")
+    ):
         return None
     return {"on": True, "off": False}.get(state.state)
 
 
-async def async_disable_programs(hass: HomeAssistant, climates: list[str]) -> bool:
-    """Only invoked by an explicit editor save. Never overwrite schedule_settings."""
-    switches = []
+async def async_disable_programs(
+    hass: HomeAssistant,
+    climates: list[str],
+    *,
+    owns: Callable[[str], bool],
+    valid: Callable[[], bool],
+    outcomes: dict[str, str] | None = None,
+) -> bool:
+    """Hand off native schedules only for an explicit, still-current editor save."""
+    switches: dict[str, str] = {}
+    active: list[str] = []
     for climate in climates:
-        active = native_state(hass, climate)
-        if active is None:
+        switch = native_switch(hass, climate)
+        enabled = native_state(hass, climate)
+        if not owns(climate) or not switch or enabled is None:
             return False
-        if active:
-            switches.append(native_switch(hass, climate))
-    if not switches:
-        return True
+        switches[climate] = switch
+        if enabled:
+            active.append(climate)
+    if not active:
+        return valid()
+    if not valid():
+        return False
 
-    confirmed = asyncio.Event()
+    def current(name: str) -> bool | None:
+        # A replacement device can inherit the old entity_id during a save.
+        if not owns(name) or native_switch(hass, name) != switches[name]:
+            return None
+        return native_state(hass, name)
+
+    changed = asyncio.Event()
+    edited: set[str] = set()
+    restoring = False
 
     @callback
-    def check(event=None):
-        if all(native_state(hass, name) is False for name in climates):
-            confirmed.set()
+    def observe(event) -> None:
+        old, new = event.data["old_state"], event.data["new_state"]
+        if not restoring and (
+            not old
+            or not new
+            or new.context.user_id
+            or old.state not in ("on", "off")
+            or new.state not in ("on", "off")
+            or (old.state == "off" and new.state == "on")
+        ):
+            # Even off -> on -> off is a later choice, not our original ACK.
+            edited.add(event.data["entity_id"])
+        changed.set()
 
-    unsub = async_track_state_change_event(hass, switches, check)
+    async def command(targets: list[str], enable: bool) -> None:
+        """Allow late acknowledgements even if a sibling's service call failed."""
+        service_error = None
+        try:
+            async with asyncio.timeout(_CONFIRM_SECONDS):
+                try:
+                    await hass.services.async_call(
+                        "switch",
+                        "turn_on" if enable else "turn_off",
+                        target={"entity_id": [switches[name] for name in targets]},
+                        blocking=True,
+                    )
+                except (HomeAssistantError, TimeoutError) as err:
+                    service_error = err
+                while not all(current(name) is enable for name in targets):
+                    changed.clear()
+                    await changed.wait()
+        except TimeoutError:
+            if service_error is None:
+                raise
+        if service_error is not None:
+            raise HomeAssistantError("Schedule command failed") from service_error
+
+    async def restore() -> None:
+        """Undo only confirmed transitions on the same, still-owned switches."""
+        result = outcomes if outcomes is not None else {}
+        retry = []
+        for name, switch in switches.items():
+            state = current(name)
+            if state is None:
+                result[name] = "unavailable"
+            elif switch in edited:
+                result[name] = "changed"
+            elif name not in active:
+                result[name] = "unchanged"
+            elif state:
+                result[name] = "unconfirmed"
+            else:
+                retry.append(name)
+        if not retry:
+            return
+        try:
+            await command(retry, True)
+        except (HomeAssistantError, TimeoutError):
+            # Inspect each confirmation independently even on a group error.
+            pass
+        for name in retry:
+            result[name] = "restored" if current(name) is True else "restore_failed"
+
+    unsub = async_track_state_change_event(hass, list(switches.values()), observe)
+    committed = False
     try:
-        async with asyncio.timeout(_CONFIRM_SECONDS):
-            await hass.services.async_call(
-                "switch", "turn_off", target={"entity_id": switches}, blocking=True
+        try:
+            await command(active, False)
+            committed = (
+                not edited
+                and valid()
+                and all(current(name) is False for name in climates)
             )
-            check()
-            await confirmed.wait()
-        return all(native_state(hass, name) is False for name in climates)
-    except TimeoutError:
-        return False
+            return committed
+        except TimeoutError:
+            return False
+        finally:
+            if not committed:
+                restoring = True
+                await restore()
     finally:
         unsub()
 
@@ -227,6 +325,16 @@ class ValveSchedule:
         """An explicit 5 °C schedule request is not an Away transition."""
         return value in self._expected and self._expected[value] > dt_util.utcnow()
 
+    def accept_override(self, now: datetime, value: float | None) -> None:
+        """A newer manual choice supersedes the previous schedule baseline."""
+        slot = current_interval(self.plan, now)
+        self._record = (
+            TemporaryTarget(value, slot[0], True)
+            if slot and value is not None
+            else None
+        )
+        self._retry = None
+
     def observe(self, old: State | None, new: State | None, paused: bool) -> bool:
         """Filter our own setpoints before sync. Accept a dial edit until the next slot."""
         value = manual_target(new)
@@ -240,9 +348,7 @@ class ValveSchedule:
         if previous is None or paused or not self.active:
             return False
         if native_state(self.hass, self.climate) is False:
-            slot = current_interval(self.plan, now)
-            self._record = TemporaryTarget(value, slot[0], True) if slot else None
-            self._retry = None
+            self.accept_override(now, value)
         return False
 
     async def async_target(self, now: datetime, manual: float) -> float:

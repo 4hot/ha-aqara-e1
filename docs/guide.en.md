@@ -2,7 +2,7 @@
 
 # Aqara E1 for Home Assistant
 
-**User guide · Version 0.5.9** · [MIT license](../LICENSE)
+**User guide · Version 0.5.10** · [MIT license](../LICENSE)
 
 Control one or more [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqtt.io/devices/SRTS-A01.html) devices through Zigbee2MQTT. Create one integration entry per room. Its thermostats share temperature sensors, window contacts and a weekly heating schedule. You can also link their target temperatures, heating modes or both. The setup wizard handles this without YAML or separate automations.
 
@@ -18,7 +18,7 @@ Control one or more [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee
 - [Weekly heating schedule](#weekly-heating-schedule) · [Wednesday example](#wednesday-example)
 - [Thermostat synchronization](#thermostat-synchronization) · [Returning from Away](#returning-from-away)
 - [Room temperature](#room-temperature) · [Sensor fallback](#sensor-fallback) · [Check MQTT delivery](#check-mqtt-delivery)
-- [Ventilation](#ventilation)
+- [Ventilation](#ventilation) · [Disabling a room](#disabling-a-room) · [Replacing a thermostat](#replacing-a-thermostat)
 - [Upgrades](#upgrades) · [Combine or remove thermostats](#combine-or-remove-thermostats)
 - [Development and testing](#development-and-testing)
 
@@ -37,28 +37,27 @@ Choose one installation method. The integration includes the dashboard card and 
 
 ### Install with Marketplace
 
-Home Assistant 2026.11 and later include [Marketplace](https://www.home-assistant.io/integrations/marketplace/#custom-repositories). You can add the project's GitHub repository directly.
+Home Assistant 2026.11 and later include [Marketplace](https://www.home-assistant.io/integrations/marketplace/#custom-repositories).
 
-1. As an administrator, open **Settings → Marketplace** and review the first-use warning.
-2. Select **Add from link** in the upper-right corner. Adding a custom repository requires a GitHub connection. If prompted, select **Connect GitHub** and follow the instructions.
-3. Under **GitHub link**, enter `https://github.com/4hot/ha-aqara-e1` and select **Add**. If Marketplace asks for a **Type**, choose **Integration** and select **Add** again.
-4. Open **Aqara E1**, select **Install**, check the version and select **Install** again. Restart Home Assistant if prompted.
-5. If the setup wizard opens, [set up the room](#set-up-a-room). You can also start the wizard later from **Settings → Devices & services**.
+1. As an administrator, open **Settings → Marketplace**, review the first-use warning and search for **Aqara E1** by **4hot**.
+2. If the project is missing, choose **Add from link**. Connect GitHub if prompted. Under **GitHub link**, enter `https://github.com/4hot/ha-aqara-e1` and select **Add**. If Marketplace asks for a **Type**, choose **Integration** and select **Add** again.
+3. Open **Aqara E1**, select **Install**, check the version and select **Install** again. Restart Home Assistant if prompted.
+4. If the setup wizard opens, [set up the room](#set-up-a-room). You can also start the wizard later from **Settings → Devices & services**.
 
 If you upgraded Home Assistant from a version that used HACS, Marketplace migrates the existing HACS installation automatically. Check the installed repositories before adding the project again.
 
 ### Install with HACS
 
-On Home Assistant 2026.10 starting at 2026.10.4, use HACS with a custom repository.
+On Home Assistant 2026.10 starting at 2026.10.4, use HACS.
 
-1. Open **HACS → ⋮ → Custom repositories**.
-2. Enter `https://github.com/4hot/ha-aqara-e1`, choose **Integration** and select **Add**.
-3. Find **Aqara E1** in HACS, select **Download**, confirm the version and restart Home Assistant.
+1. Open **HACS** and search for **Aqara E1** by **4hot**.
+2. If the project is missing, open **⋮ → Custom repositories**. Enter `https://github.com/4hot/ha-aqara-e1`, choose **Integration** and select **Add**.
+3. Open **Aqara E1** in HACS, select **Download**, confirm the version and restart Home Assistant.
 4. [Set up a room](#set-up-a-room).
 
 ### Manual installation
 
-1. Download [`aqara-e1-0.5.9.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.9/aqara-e1-0.5.9.zip) from **Releases**. To build it yourself, run `python3 scripts/build.py` from the project root. The build extracts the Home Assistant icons from `assets` and writes the ZIP to `dist/`.
+1. Download [`aqara-e1-0.5.10.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.10/aqara-e1-0.5.10.zip) from **Releases**. To build it yourself, run `python3 scripts/build.py` from the project root. The build extracts the Home Assistant icons from `assets` and writes the ZIP to `dist/`.
 2. Extract the ZIP into your Home Assistant configuration directory. Check that the manifest is at `/config/custom_components/aqara_e1/manifest.json` if your configuration directory is `/config/`.
 3. Restart Home Assistant and [set up a room](#set-up-a-room).
 
@@ -181,6 +180,10 @@ The room schedule starts off for a new room. Open **Room settings → Heating sc
 
 The editor warns you if a thermostat's built-in **Schedule** is on. Saving an enabled room schedule turns off the built-in program and waits for confirmation. The E1 keeps its `schedule_settings`. You can re-enable its program manually after disabling the room schedule. Keep the MQTT **Schedule** entity available so the integration can read its state.
 
+**If activation fails**, the editor shows the result for each E1. Home Assistant waits up to 12 seconds for all valves to confirm. If one fails to respond, the new room schedule is not saved. The integration tries to restore only the programs that were on and confirmed switching off during this save. It checks the device identity and skips switches that were already off or changed by the user. Restoration can take up to another 12 seconds.
+
+For example, if A confirmed and B did not, the editor may show that A was restored and B needs checking. A missing reply can also mean the E1 switched off but its confirmation was delayed. Check **Schedule** on the affected E1 in Zigbee2MQTT before retrying. Leave it off to use the room schedule. If you want to keep using the built-in program, first turn off the room schedule.
+
 ### Wednesday example
 
 ![Wednesday with heating set to 21 °C from 10:00 to 14:00 and 23 °C from 18:00 to 20:00.](images/heating-schedule.png)
@@ -287,15 +290,23 @@ The **Ventilation** sensor shows the current phase. Its attributes include `wind
 
 Restarting Home Assistant or changing room settings preserves the saved heating state. Timers restart once reliable contact states are available. Removing all window contacts during ventilation starts restoration immediately.
 
-Restoration may overwrite manual changes made during a ventilation cycle. Wait for it to finish before removing the integration. If you disable the room entry, restore your previous automations or select `internal` on any E1 that no longer receives external readings.
+Restoration may overwrite manual changes made during a ventilation cycle. Wait for it to finish before removing the integration.
+
+### Disabling a room
+
+When you select **Disable** on the room entry, the integration asks each reachable E1 to switch to `internal` before it stops sending temperature readings. It tries to restore a temporary heating change only when it can verify the original device and settings and all configured window contacts report closed. A normal reload preserves the active ventilation cycle.
+
+If a window is open or its state is unknown, the integration leaves the heating paused. **Closing the window while the room is disabled will not restart the heating.** Check **Settings → System → Repairs** for any E1 that needs attention. Verify its sensor selection, preset and target in Zigbee2MQTT. The general log omits the saved heating settings.
+
+Re-enable the room to resume control. If ventilation is still pending, the return delay starts once every window reports closed. If you already resumed heating manually after a confirmed pause, the integration keeps the new target when it sees the closed windows and the new mode. If you leave the room disabled, check that each E1 uses `internal` or has another source of external readings. Restore heating manually only after checking that the windows are closed.
 
 ## Upgrades
 
-To upgrade from **0.1.0–0.5.8**, use the method that manages your current installation.
+To upgrade from **0.1.0–0.5.9**, use the method that manages your current installation.
 
 - **Marketplace**. Open **Settings → Updates** and install the Aqara E1 update.
 - **HACS**. On earlier Home Assistant versions, install the update in HACS.
-- **Manual**. Extract [`aqara-e1-0.5.9.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.9/aqara-e1-0.5.9.zip) into your Home Assistant configuration directory, replacing the integration files.
+- **Manual**. Extract [`aqara-e1-0.5.10.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.10/aqara-e1-0.5.10.zip) into your Home Assistant configuration directory, replacing the integration files.
 
 Check that `custom_components/aqara_e1/` contains `away.py`, `removal.py`, `switch.py`, `frontend/card.js`, `frontend/editor.js` and all three language files under `translations/`. Restart Home Assistant and refresh the dashboard with **Ctrl+F5**.
 
@@ -314,6 +325,19 @@ In the first room, open **Select thermostats → Additional thermostats** and ad
 To remove an additional E1, wait for restoration to finish, then deselect it under **Additional thermostats**. The integration requests `internal` on the removed E1. Other room members keep their own configuration.
 
 On permanent room deletion the integration checks each device identity and requests the built-in sensor. It restores saved settings only when the temporary change is still identifiable and the window contacts confirm closure. A manual change, an open window or an offline device may prevent restoration. Check **Settings → System → Repairs** for the affected E1 and its saved values. Once the window is closed and the E1 is reachable, check the sensor, preset and target manually. The removed room no longer controls the valve.
+
+### Replacing a thermostat
+
+Home Assistant may reuse an entity ID such as `climate.t3` after a valve is replaced. Aqara E1 checks the saved MQTT `unique_id` and the associated controls. If the same name points to a different device, the integration pauses commands to that valve. Check **Settings → System → Repairs** and compare the devices in Zigbee2MQTT. If the original valve and its controls return, the integration can resume control without a new setup.
+
+Before a planned replacement, finish ventilation, turn off the room schedule and let the E1 return to its manual target.
+
+If a new E1 has already taken the old entity ID during a temporary heating change, you can explicitly remove the old extra thermostat. Check Repairs for saved values if the original cannot be reached. The replacement does not inherit the pending change.
+
+- **Additional E1.** Open **Select thermostats → Additional thermostats**, deselect the old E1 and save. Reopen this section, select the replacement and save again, even if it has the same entity ID.
+- **Primary E1.** Record the room settings and weekly intervals. Remove only the room entry in **Aqara E1**, then [set up the room](#set-up-a-room) again with the replacement as the first thermostat.
+
+Check the selected E1 on each dashboard card and confirm that the new device's built-in **Schedule** is off before re-enabling the room schedule.
 
 ## Development and testing
 

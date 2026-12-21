@@ -192,7 +192,7 @@ async def test_concurrent_save(hass, hass_ws_client, room_entry, edit_during_io)
     start = asyncio.Event()
     finish = asyncio.Event()
 
-    async def disable():
+    async def disable(*, valid, outcomes):
         start.set()
         await finish.wait()
         return True

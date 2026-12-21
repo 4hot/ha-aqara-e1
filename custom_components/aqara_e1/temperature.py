@@ -22,6 +22,7 @@ from .const import (
     CONF_TEMPERATURES,
     DEFAULT_FALLBACK_DELAY,
 )
+from .discovery import ValveIdentity
 
 CELSIUS = UnitOfTemperature.CELSIUS
 MIN_INTERVAL = timedelta(minutes=1)
@@ -96,10 +97,15 @@ class TemperatureFeed:
     """Select the temperature source and publish readings for one radiator."""
 
     def __init__(
-        self, hass: HomeAssistant, controls: Mapping[str, str], room: RoomTemperature
+        self,
+        hass: HomeAssistant,
+        controls: Mapping[str, str],
+        room: RoomTemperature,
+        identity: ValveIdentity,
     ) -> None:
         self.hass = hass
         self.room = room
+        self.identity = identity
         self.select = controls[CONF_SELECT]
         self.number = controls[CONF_NUMBER]
         self._requested: str | None = None
@@ -138,6 +144,8 @@ class TemperatureFeed:
         return False
 
     async def _select_mode(self, mode: str, now: datetime) -> None:
+        if not self.identity.writable(self.select):
+            return
         # Retry an unconfirmed command at most once a minute. A change of
         # direction (in particular, recovery) always takes effect immediately.
         if self._requested == mode and self._retry_at and now < self._retry_at:
@@ -187,7 +195,8 @@ class TemperatureFeed:
         """A healthy room reading alone does not make this valve writable."""
         source = self.hass.states.get(self.select)
         if (
-            not source
+            not self.identity.writable(self.select)
+            or not source
             or source.state == STATE_UNAVAILABLE
             or source.attributes.get("restored")
         ):
@@ -199,7 +208,8 @@ class TemperatureFeed:
         # Check it before requesting external, including when a source recovers.
         number = self.hass.states.get(self.number)
         if (
-            not number
+            not self.identity.writable(self.number)
+            or not number
             or number.state == STATE_UNAVAILABLE
             or number.attributes.get("restored")
             or number.attributes.get(ATTR_UNIT_OF_MEASUREMENT, CELSIUS)

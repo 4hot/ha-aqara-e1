@@ -19,7 +19,6 @@ from .const import (
     CONF_SCHEDULE,
     CONF_SYNC_MODE,
     CONF_SYNC_TEMPERATURE,
-    CONF_WINDOWS,
     DOMAIN,
 )
 from .discovery import mqtt_sibling, thermostat_device
@@ -114,7 +113,9 @@ class ScheduleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         old = event.data.get("old_entity_id", entity_id)
         item = registry.async_get(entity_id)
         # Filter unrelated registry events before looking up any device siblings.
-        known = any(old in links.values() for links in self._members.values())
+        known = old in self._members or any(
+            old in links.values() for links in self._members.values()
+        )
         if not known:
             if not item:
                 return
@@ -134,7 +135,8 @@ class ScheduleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._room.connected
             and not self._room.stopped
             and all(
-                native_state(self.hass, climate) is False
+                self._room.trusted(climate)
+                and native_state(self.hass, climate) is False
                 for climate in self._room.controllers
             )
         )
@@ -145,6 +147,8 @@ class ScheduleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         now = dt_util.utcnow()
         members = {}
         for name, valve in self._room.controllers.items():
+            if not self._room.trusted(name):
+                continue
             phase = valve.schedule.phase(
                 now,
                 connected=self._room.connected,
@@ -158,7 +162,6 @@ class ScheduleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "members": members,
             "has_intervals": any(options.get(CONF_SCHEDULE, {}).get("week", ())),
             "can_enable": self._can_enable(),
-            CONF_WINDOWS: list(options[CONF_WINDOWS]),
             CONF_SYNC_TEMPERATURE: options.get(CONF_SYNC_TEMPERATURE, False),
             CONF_SYNC_MODE: options.get(CONF_SYNC_MODE, False),
         }
@@ -192,14 +195,16 @@ class RoomScheduleSwitch(CoordinatorEntity[ScheduleCoordinator], SwitchEntity):
     _attr_has_entity_name = True
     _attr_translation_key = "schedule"
     _attr_icon = "mdi:calendar-clock"
-    _unrecorded_attributes = frozenset(
-        {"members", "windows", "entry_id", "climate_entity"}
-    )
+    _unrecorded_attributes = frozenset({"members", "entry_id", "climate_entity"})
 
     def __init__(self, coordinator: ScheduleCoordinator, valve: E1Controller) -> None:
         super().__init__(coordinator)
         self._climate = valve.windows.climate
-        self.device_entry = thermostat_device(coordinator.hass, self._climate)
+        self.device_entry = (
+            thermostat_device(coordinator.hass, self._climate)
+            if valve.identity.matches()
+            else None
+        )
         # For the primary E1, key == entry_id. Reuse the 0.5.0 registry entry
         # including user renames, references and existing automation targets.
         self._attr_unique_id = f"{valve.key}_schedule"
@@ -215,6 +220,10 @@ class RoomScheduleSwitch(CoordinatorEntity[ScheduleCoordinator], SwitchEntity):
     @property
     def is_on(self) -> bool:
         return self.coordinator.is_on
+
+    @property
+    def available(self) -> bool:
+        return super().available and self._climate in self.coordinator.data["members"]
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:

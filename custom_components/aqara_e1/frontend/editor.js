@@ -57,7 +57,17 @@ const MESSAGES = {
     conflict: "Settings have changed. Reload before editing again.",
     unauthorized: "Administrator access is required.",
     invalid_schedule: "Check interval times and temperatures.",
-    native_active: "The E1 schedule is still active. Check the devices and reload.",
+    native_active: "Could not confirm that Schedule is off on every E1. Check the devices.",
+    saveFailed: "Room schedule not saved",
+    checkNative: "Check Schedule on each E1 before trying again. Your edits are still here.",
+    outcomes: {
+      restored: "Schedule turned back on",
+      unconfirmed: "Could not confirm that Schedule turned off",
+      restore_failed: "Could not confirm that Schedule turned back on. Check it manually.",
+      unchanged: "Schedule was already off",
+      changed: "Schedule changed during the save. Left as is.",
+      unavailable: "Check the connection and the assigned thermostat",
+    },
     not_found: "Room not found. Open the schedule from the Aqara E1 settings.",
   },
   ru: {
@@ -115,7 +125,17 @@ const MESSAGES = {
     conflict: "Настройки изменились. Обновите данные перед редактированием.",
     unauthorized: "Требуются права администратора.",
     invalid_schedule: "Проверьте время интервалов и температуру.",
-    native_active: "Встроенный график E1 всё ещё включён. Проверьте термостаты и обновите данные.",
+    native_active: "Не удалось подтвердить отключение Schedule на всех E1. Проверьте термостаты.",
+    saveFailed: "График комнаты не сохранён",
+    checkNative: "Проверьте Schedule на каждом E1 и повторите попытку. Ваши правки остались в редакторе.",
+    outcomes: {
+      restored: "Schedule снова включён",
+      unconfirmed: "Нет подтверждения отключения Schedule",
+      restore_failed: "Нет подтверждения повторного включения Schedule. Проверьте вручную.",
+      unchanged: "Schedule уже был выключен",
+      changed: "При сохранении состояние Schedule изменилось. Оставлено как есть.",
+      unavailable: "Проверьте связь и привязку термостата",
+    },
     not_found: "Комната не найдена. Откройте график через настройки Aqara E1.",
   },
   uk: {
@@ -173,7 +193,17 @@ const MESSAGES = {
     conflict: "Налаштування змінилися. Оновіть дані перед редагуванням.",
     unauthorized: "Потрібні права адміністратора.",
     invalid_schedule: "Перевірте час інтервалів і температуру.",
-    native_active: "Вбудований графік E1 досі ввімкнено. Перевірте термостати й оновіть дані.",
+    native_active: "Не вдалося підтвердити вимкнення Schedule на всіх E1. Перевірте термостати.",
+    saveFailed: "Графік кімнати не збережено",
+    checkNative: "Перевірте Schedule на кожному E1 і повторіть спробу. Ваші зміни залишилися в редакторі.",
+    outcomes: {
+      restored: "Schedule знову ввімкнено",
+      unconfirmed: "Немає підтвердження вимкнення Schedule",
+      restore_failed: "Немає підтвердження повторного ввімкнення Schedule. Перевірте вручну.",
+      unchanged: "Schedule вже було вимкнено",
+      changed: "Під час збереження стан Schedule змінився. Залишено як є.",
+      unavailable: "Перевірте зв’язок і прив’язку термостата",
+    },
     not_found: "Кімнату не знайдено. Відкрийте графік у налаштуваннях Aqara E1.",
   },
 };
@@ -289,6 +319,30 @@ const STYLES = /* css */ `
   #e1-error {
     color: var(--error);
     margin: 12px 0;
+    overflow-wrap: anywhere;
+  }
+  #e1-error dl {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    gap: 8px 12px;
+    margin: 8px 0;
+    padding: 10px 12px;
+    border-radius: 11px;
+    background: var(--mild);
+    color: var(--ink);
+  }
+  #e1-error dt {
+    font-weight: 600;
+  }
+  #e1-error dd {
+    margin: 0;
+    color: var(--warm);
+  }
+  #e1-error dd.confirmed {
+    color: var(--ink);
+  }
+  #e1-error .advice {
+    color: var(--ink);
   }
   #e1-behavior {
     margin-bottom: 14px;
@@ -1029,7 +1083,8 @@ class ScheduleEditor extends HTMLElement {
     if (!changed) return;
     this.data.can_enable = this.data.mqtt_connected && this.data.members.every((m) => m.native !== null);
     this.feedback = null;
-    if (this.error === "native_active" || this.error === "unavailable") this.error = null;
+    // Keep the result of a failed save visible even if a late MQTT report arrives.
+    if (!this.outcomes && ["native_active", "unavailable"].includes(this.error)) this.error = null;
     this.status();
   }
 
@@ -1113,6 +1168,7 @@ class ScheduleEditor extends HTMLElement {
 
   async load() {
     const id = ++this.request;
+    this.outcomes = null;
     this.error = null;
     this.feedback = null;
     if (!this.entry) {
@@ -1147,6 +1203,7 @@ class ScheduleEditor extends HTMLElement {
     if (this.busy || this.el("save").disabled) return;
     const id = ++this.request;
     this.busy = "saving";
+    this.outcomes = null;
     this.feedback = this.error = null;
     this.status();
     try {
@@ -1166,7 +1223,9 @@ class ScheduleEditor extends HTMLElement {
     } finally {
       if (id === this.request) {
         this.busy = null;
+        if (this.outcomes) this.updateSwitches();
         this.render();
+        if (this.outcomes) this.el("error").scrollIntoView({ block: "nearest" });
       }
     }
   }
@@ -1182,6 +1241,40 @@ class ScheduleEditor extends HTMLElement {
       "unauthorized",
     ];
     this.error = known.includes(e?.code) ? e.code : "failure";
+    if (this.busy !== "saving" || !["native_active", "unavailable", "conflict"].includes(this.error)) return;
+    // Only show outcomes for this room, using the names already loaded from HA.
+    const results = [];
+    for (const { entity_id, name } of this.data.members) {
+      const state = e.members?.[entity_id];
+      if (typeof state !== "string" || !Object.hasOwn(this.t.outcomes, state)) continue;
+      const duplicate = name && this.data.members.some((m) => m.name === name && m.entity_id !== entity_id);
+      results.push([duplicate ? name + " (" + entity_id + ")" : name || entity_id, state]);
+    }
+    if (results.length) this.outcomes = results;
+  }
+
+  renderError() {
+    const alert = this.el("error");
+    alert.hidden = !this.error;
+    if (!this.outcomes) {
+      alert.textContent = this.error ? this.t[this.error] : "";
+      return;
+    }
+    const heading = document.createElement("strong");
+    heading.textContent = this.t.saveFailed;
+    const list = document.createElement("dl");
+    for (const [label, state] of this.outcomes) {
+      const name = document.createElement("dt");
+      name.textContent = label;
+      const outcome = document.createElement("dd");
+      outcome.textContent = this.t.outcomes[state];
+      if (state === "restored" || state === "unchanged") outcome.className = "confirmed";
+      list.append(name, outcome);
+    }
+    const advice = document.createElement("div");
+    advice.className = "advice";
+    advice.textContent = this.error === "conflict" ? this.t.conflict : this.t.checkNative;
+    alert.replaceChildren(heading, list, advice);
   }
 
   status() {
@@ -1220,13 +1313,12 @@ class ScheduleEditor extends HTMLElement {
       }
     }
     if (missing) notes.push(t.missing);
-    if (enabled && native.length && !unavailable) {
+    if (enabled && native.length && !unavailable && !this.outcomes) {
       notes.push(native.map((m) => m.name || m.entity_id).join(", ") + " · " + t.native);
     }
     notice.hidden = !notes.length;
     notice.textContent = notes.join(" ");
-    this.el("error").hidden = !this.error;
-    this.el("error").textContent = this.error ? t[this.error] : "";
+    this.renderError();
     this.el("status").textContent = message ? t[message] : "";
   }
 
