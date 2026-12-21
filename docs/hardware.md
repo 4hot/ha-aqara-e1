@@ -2,6 +2,25 @@
 
 ## English
 
+### 21 December 2026 · v0.5.11 on two physical valves
+
+We installed **Aqara E1 v0.5.11** through Home Assistant Marketplace and restarted **Home Assistant Core 2026.12.3**. Both Zigbee2MQTT devices were Aqara SRTS-A01 valves with hardware revision 1 and firmware `0.0.0_1030`. After the restart the schedule paused while the window state was unknown. We waited for a closed report and both external temperature sensors before starting the test.
+
+With mode and temperature synchronization enabled, we paused the shared Home Assistant schedule. Both valves returned from the scheduled 23 °C to their saved manual setting of 23.5 °C. For each row we sent a command through Home Assistant to **one** valve and checked both reports in recorder history.
+
+| Command sent | Other valve | Result on both | Time between reports |
+| --- | --- | --- | ---: |
+| t2 → 22.5 °C | t3 | Heat, Manual, 22.5 °C | 0.99 s |
+| t3 → 23.5 °C | t2 | Heat, Manual, 23.5 °C | 1.01 s |
+| t3 → Off | t2 | Off, 23.5 °C retained | 2.01 s |
+| t2 → Heat | t3 | Heat, Manual, 23.5 °C | 3.43 s |
+
+These times measure the gap between the two Home Assistant state reports in one run. They do not measure mechanical valve travel.
+
+**Restoration.** We re-enabled the room schedule and compared the room settings and the saved weekly plan with the pre-test snapshot. Both valves returned to Heat, Manual and 23 °C with a saved manual target of 23.5 °C. The average of two sensors was active on both E1s (`external`). Child locks and both sync options were on, both native schedules were off, ventilation was idle and neither valve reported an alarm. Each room schedule switch reported `member_count: 2` and only its own valve in `members`.
+
+**Test scope.** The [six interrupted ventilation scenarios](../tests/test_window_disable_availability.py) passed on Core 2026.10.4, 2026.11.3 and 2026.12.3 using simulated MQTT reports. They cover Off → 24 °C, Away → 24 °C and Away → Off with and without connectivity when the room is disabled. We left the physical window closed and did not disconnect the live valves or disable the room.
+
 ### 21 December 2026 · Pair observations and v0.5.10 replay
 
 Home Assistant Core 2026.12.3 reported **Aqara E1 v0.5.9** installed. Both physical SRTS-A01 valves reported firmware `0.0.0_1030`. We checked the live states and recorder history without sending commands. Both valves reported Heat, Manual and external with two averaging sensors. The HA room schedule and both sync options were on. Both native Schedule switches were off.
@@ -24,6 +43,25 @@ The two external readings changed from 24.01 and 23.84 °C to 24.10 and 23.84 °
 The check used existing records and sent no commands. [The v0.5.9 regression test](../tests/test_temperature_order.py) replays those readings and adds a simulated third sensor. [Feed failures](../tests/test_feed.py), [room removal](../tests/test_removal.py) and [both directions of synchronization](../tests/test_pair_sync.py) run against simulated E1 devices. Physical failover and room removal on v0.5.9 remain unverified.
 
 ## Русский
+
+### 21 декабря 2026 года · v0.5.11 на двух физических термоголовках
+
+Установили **Aqara E1 v0.5.11** через Marketplace и перезапустили **Home Assistant Core 2026.12.3**. Обе головки Aqara SRTS-A01 работали через Zigbee2MQTT. Аппаратная версия обеих головок — 1, прошивка — `0.0.0_1030`. После перезапуска график находился на паузе, пока состояние окна оставалось неизвестным. Перед тестом дождались подтверждения закрытого окна и показаний обоих внешних датчиков температуры.
+
+Синхронизация температуры и режима была включена. Приостановили общий график Home Assistant. Обе головки вернулись с 23 °C по графику на сохранённые вручную 23,5 °C. В каждой строке команду отправляли через Home Assistant **одной** головке, затем проверяли ответы обеих по истории состояний.
+
+| Команда | Вторая головка | Результат на обеих | Интервал между ответами |
+| --- | --- | --- | ---: |
+| t2 → 22,5 °C | t3 | Обогрев, вручную, 22,5 °C | 0,99 с |
+| t3 → 23,5 °C | t2 | Обогрев, вручную, 23,5 °C | 1,01 с |
+| t3 → Выключено | t2 | Выключено, сохранены 23,5 °C | 2,01 с |
+| t2 → Обогрев | t3 | Обогрев, вручную, 23,5 °C | 3,43 с |
+
+Время показывает разницу между двумя записями состояния в Home Assistant за один прогон. Время физического перемещения клапана не измеряли.
+
+**Восстановление.** Включили график комнаты и сверили настройки и недельное расписание с исходными. Обе головки вернулись в режим обогрева с предустановкой «Вручную» и уставкой 23 °C. Ручная уставка сохранилась на уровне 23,5 °C. Обе головки использовали среднее двух датчиков в режиме `external`. Защита от детей и обе функции синхронизации включены, встроенные Schedule выключены, проветривание не активно, ошибок клапанов нет. Каждый переключатель графика показал `member_count: 2` и только свою головку в `members`.
+
+**Границы проверки.** [Шесть сценариев прерванного проветривания](../tests/test_window_disable_availability.py) прошли на Core 2026.10.4, 2026.11.3 и 2026.12.3 с имитацией MQTT. Проверили переходы «Выключено → 24 °C», «Не дома → 24 °C» и «Не дома → Выключено» при наличии и потере связи в момент отключения комнаты. Во время физического теста окно оставалось закрытым, связь с термоголовками не прерывали, запись комнаты не отключали.
 
 ### 21 декабря 2026 года · Наблюдения за парой и воспроизведение в v0.5.10
 
