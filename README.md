@@ -4,7 +4,7 @@
 
 [English](#english) · [Русский](#русский) · [Release notes / Что нового в v0.5.12](releases/v0.5.12.md) · [MIT](LICENSE)
 
-[v0.5.12 · Stable / Стабильная версия](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.12) · [t1, t2, t3 · Physical tests / Испытания](docs/physical-tests.md) · [Beta](RELEASING.md#beta) · [v0.5.13-beta.4 · Pre-release / Для тестирования](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13-beta.4)
+[v0.5.12 · Stable / Стабильная версия](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.12) · [t1, t2, t3 · Physical tests / Испытания](docs/physical-tests.md) · [Beta](RELEASING.md#beta) · [v0.5.13-beta.5 · Pre-release / Для тестирования](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13-beta.5)
 
 Control all the [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqtt.io/devices/SRTS-A01.html) valves in a room through Zigbee2MQTT. Use the temperature where you sit, pause heating when a window opens and set a weekly schedule.
 
@@ -27,7 +27,7 @@ Control all the [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqt
 
 **New in v0.5.12.** Manage the whole room in one editor. See [upgrade instructions](docs/guide.en.md#upgrades), [the five-step wizard](docs/guide.en.md#set-up-a-room), [individual protection rules](docs/guide.en.md#protection-and-recovery) and [all card icons](docs/guide.en.md#controls-and-indicators). Tap the wrench to check what needs attention [after a battery change](docs/guide.en.md#after-a-battery-change). Calibration requires confirmation.
 
-**Testing v0.5.13-beta.4.** This build protects paired thermostats across brief disconnects and keeps user choices while room settings reload. It also updates the editor’s window status, schedule checks and temperature preview. See the [pre-release notes](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13-beta.4).
+**Testing v0.5.13-beta.5.** This build keeps a delayed Off local after a sudden drop to 5 °C during reconnection or a brief window opening. It also tracks pending replies across room edits and switch renames. The editor checks each thermostat before enabling the schedule. [Pre-release notes](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13-beta.5).
 
 ### Installation
 
@@ -87,7 +87,7 @@ Opening a window needs no confirmation. The red window and purple calendar show 
 
 **Новое в v0.5.12.** Все настройки комнаты собраны в одном окне. В руководстве описаны [обновление](docs/guide.ru.md#обновление), [пять шагов мастера](docs/guide.ru.md#настройка-комнаты), [защита каждой E1](docs/guide.ru.md#защита-и-восстановление) и [все значки карточки](docs/guide.ru.md#карточка-термостата). [После замены батареек](docs/guide.ru.md#после-замены-батареек) нажмите на ключ и проверьте, нужна ли калибровка. Запуск требует подтверждения.
 
-**Тестовая версия v0.5.13-beta.4.** При кратких обрывах связи сохраняется защита второй термоголовки. При перезагрузке комнаты учитываются ручные команды и подтверждения от E1. В редакторе уточнены состояние окна, проверка графика и округление температуры. [Описание предварительного выпуска](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13-beta.4).
+**Тестовая версия v0.5.13-beta.5.** Если при восстановлении связи или коротком открытии окна уставка резко падает до 5 °C, запоздалое выключение остаётся локальным. Интеграция учитывает ответы при сохранении комнаты и переименовании переключателей. Редактор проверяет доступность каждой E1 перед включением графика. [Описание предварительного выпуска](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13-beta.5).
 
 ### Установка
 

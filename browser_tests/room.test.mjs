@@ -102,6 +102,7 @@ async function open(
           "sensor.first": { state: "20", attributes: { unit_of_measurement: "°C" } },
           "sensor.second": { state: "75.2", attributes: { unit_of_measurement: "°F" } },
           "sensor.third": { state: "unknown", attributes: { unit_of_measurement: "°C" } },
+          ...Object.fromEntries(data.candidates.thermostats.map((m) => [m.entity_id, { state: "heat" }])),
           ...Object.fromEntries(
             data.candidates.thermostats.map((m) => [m.native_entity_id, { state: m.native ? "on" : "off" }]),
           ),
@@ -317,6 +318,62 @@ test("reordering by keyboard and live sensor fallback preserve draft readings", 
     sensors[0],
   ]);
 });
+
+test("an ordinary dirty room offers Reload as stated in the guide", async (t) => {
+  const page = await open(t, { language: "ru", width: 320 });
+  const sync = page.locator('[name="sync_mode"]');
+  const reload = page.locator("#e1-reload");
+  await sync.check();
+  assert.ok(await page.locator("#e1-save").isEnabled());
+  assert.ok(await reload.isVisible());
+  assert.ok(await page.locator("footer").evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await reload.click();
+  assert.ok(await sync.isChecked());
+  assert.equal(await page.evaluate(() => calls.length), 1);
+  page.once("dialog", (dialog) => dialog.accept());
+  await reload.click();
+  await reload.waitFor({ state: "hidden" });
+  assert.ok(!(await sync.isChecked()));
+  assert.deepEqual(await page.evaluate(() => calls.map((m) => m.type)), [
+    "aqara_e1/room/get", "aqara_e1/room/get",
+  ]);
+});
+
+for (const [state, restored, language, warning] of [
+  ["unavailable", false, "en", /live thermostat report/],
+  ["unknown", false, "ru", /свежих данных от термостата/],
+  ["heat", true, "uk", /свіжих даних від термостата/],
+]) {
+  test("a live schedule switch cannot vouch for a climate reporting " + (restored ? "restored" : state), async (t) => {
+    const page = await open(t, { step: 3, language });
+    const enabled = page.locator("#e1-enabled");
+    const save = page.locator("#e1-save");
+    const message = page.locator("#e1-warning");
+    await page.locator("#e1-add").click();
+    await enabled.check();
+    assert.ok(await save.isEnabled());
+    await page.evaluate(({ state, restored }) => {
+      hass.states["climate.t3"] = { state, attributes: { restored } };
+      editor.hass = hass;
+    }, { state, restored });
+    assert.ok(await save.isDisabled());
+    assert.match(await message.innerText(), /t3/);
+    assert.match(await message.innerText(), warning);
+    await enabled.uncheck();
+    assert.ok(await save.isEnabled(), "the room plan can still be disabled");
+    await enabled.check();
+    assert.ok(await save.isDisabled());
+    await page.evaluate(() => {
+      hass.states["climate.t3"] = { state: "heat" };
+      editor.hass = hass;
+    });
+    assert.ok(await save.isEnabled());
+    assert.ok(await message.isHidden());
+    assert.equal(await page.locator("#e1-rows>div").count(), 1);
+    assert.equal(await page.evaluate(() => calls.length), 1);
+  });
+}
 
 test("room preview waits for a live contact even when the restored value is unchanged", async (t) => {
   const page = await open(t, { step: 2 });

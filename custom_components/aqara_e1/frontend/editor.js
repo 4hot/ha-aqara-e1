@@ -45,6 +45,7 @@ const MESSAGES = {
     offline: "MQTT is disconnected. Reload when the connection is restored.",
     noSwitch: "Schedule entity not found. Check the device’s MQTT entities.",
     noState: "Schedule state unavailable. Check the thermostat connection.",
+    noClimate: "Wait for a live thermostat report before saving an enabled schedule.",
     unavailable: "The integration is temporarily unavailable. Reload to try again.",
     missing: "Add at least one interval to the week to enable the schedule.",
     save: "Save",
@@ -113,6 +114,7 @@ const MESSAGES = {
     offline: "Нет связи с MQTT. После восстановления связи обновите данные.",
     noSwitch: "Объект Schedule не найден. Проверьте список объектов устройства в MQTT.",
     noState: "Состояние Schedule недоступно. Проверьте связь с термостатом.",
+    noClimate: "Чтобы сохранить включённый график, дождитесь свежих данных от термостата.",
     unavailable: "Интеграция временно недоступна. Обновите данные.",
     missing: "Чтобы включить график, добавьте хотя бы один интервал на неделю.",
     save: "Сохранить",
@@ -181,6 +183,7 @@ const MESSAGES = {
     offline: "Немає зв’язку з MQTT. Після відновлення зв’язку оновіть дані.",
     noSwitch: "Сутність Schedule не знайдено. Перевірте перелік сутностей пристрою в MQTT.",
     noState: "Стан Schedule недоступний. Перевірте зв’язок із термостатом.",
+    noClimate: "Щоб зберегти ввімкнений графік, дочекайтеся свіжих даних від термостата.",
     unavailable: "Інтеграція тимчасово недоступна. Оновіть дані.",
     missing: "Щоб увімкнути графік, додайте хоча б один інтервал на тиждень.",
     save: "Зберегти",
@@ -2097,8 +2100,8 @@ class ScheduleEditor extends HTMLElement {
     }
   }
 
-  // The WS response is authoritative at load/save time. Process subsequent
-  // switch transitions locally without replacing an in-progress schedule.
+  // Keep the WS snapshot on load/save, then watch both entities. A thermostat
+  // can disconnect and return without its Schedule switch changing at all.
   updateSwitches(reset = false) {
     if (reset) this.switchStates = new Map();
     let changed = false;
@@ -2113,15 +2116,17 @@ class ScheduleEditor extends HTMLElement {
         ]
       : this.data.members;
     for (const member of watched) {
-      const id = member.native_entity_id;
-      if (!id) continue;
-      const state = this._hass.states?.[id];
+      const id = member.entity_id;
+      const climate = this._hass.states?.[id];
+      const offline =
+        !climate?.state || !!climate.attributes?.restored || ["unknown", "unavailable"].includes(climate.state);
+      const state = this._hass.states?.[member.native_entity_id];
       const value = state?.attributes?.restored || state?.attributes?.assumed_state ? null : state?.state;
-      if (!reset && value === this.switchStates.get(id)) continue;
-      this.switchStates.set(id, value);
-      const native = value === "on" ? true : value === "off" ? false : null;
-      if (reset || member.native === native) continue;
-      member.native = native;
+      const previous = this.switchStates.get(id);
+      if (previous?.offline === offline && previous.value === value) continue;
+      this.switchStates.set(id, { offline, value });
+      if (reset) continue;
+      member.native = !offline && (value === "on" || value === "off") ? value === "on" : null;
       changed = true;
     }
     if (!changed) return;
@@ -2374,6 +2379,7 @@ class ScheduleEditor extends HTMLElement {
     const enabled = this.draft?.enabled;
     const missing = enabled && !filled(this.draft.week);
     const members = this.data ? (this.room ? this.room.devices : this.data.members) : [];
+    const offline = members.filter((m) => this.switchStates.get(m.entity_id)?.offline);
     const fresh =
       this.room &&
       enabled &&
@@ -2381,8 +2387,8 @@ class ScheduleEditor extends HTMLElement {
     const unavailable =
       this.data &&
       (this.room
-        ? enabled && (!this.data.mqtt_connected || members.some((m) => m.native === null) || fresh)
-        : !this.data.can_enable);
+        ? enabled && (offline.length > 0 || !this.data.mqtt_connected || members.some((m) => m.native === null) || fresh)
+        : offline.length > 0 || !this.data.can_enable);
     const native = members.filter((m) => m.native === true);
     const conflict = ["conflict", "not_found", "unauthorized"].includes(this.error);
     const message = this.busy || this.feedback || (this.dirty ? "dirty" : "");
@@ -2397,13 +2403,16 @@ class ScheduleEditor extends HTMLElement {
       (!this.dirty && !(enabled && native.length) && !this.data?.hidden?.length)
     );
     this.el("reload").disabled = !!this.busy;
-    this.el("reload").hidden = !this.error && !unavailable;
+    this.el("reload").hidden = !this.error && !unavailable && !(this.dirty && !this.room?.wizard);
     const notice = this.el("warning");
     const notes = [];
     if (unavailable && !this.busy) {
-      if (fresh) notes.push(this.roomText.native_schedule);
-      else if (this.data.mqtt_connected === false) {
+      if (this.data.mqtt_connected === false) {
         notes.push(t.offline);
+      } else if (offline.length) {
+        for (const m of offline) notes.push((m.name || m.entity_id) + " · " + t.noClimate);
+      } else if (fresh) {
+        notes.push(this.roomText.native_schedule);
       } else {
         for (const m of members) {
           if (m.native !== null) continue;

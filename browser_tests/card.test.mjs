@@ -431,6 +431,25 @@ describe("Aqara E1 thermostat card", () => {
     }
   });
 
+  for (const key of ["child_lock", "valve_detection"]) {
+    test("an assumed " + key + " value does not acknowledge the command", async (t) => {
+      const page = await openCard(t, { language: "en" });
+      const button = icon(page, key);
+      const next = key === "child_lock" ? "on" : "off";
+      await button.click();
+      assert.equal(await button.getAttribute("aria-busy"), "true");
+      await report(page, bindings[key], next, { assumed_state: true });
+      assert.equal(await button.getAttribute("aria-busy"), "true");
+      assert.equal(await button.getAttribute("aria-disabled"), "true");
+      assert.equal(await button.getAttribute("aria-pressed"), null);
+      assert.match(await button.getAttribute("aria-label"), /confirmation/);
+      await report(page, bindings[key], next, { assumed_state: false });
+      assert.equal(await button.getAttribute("aria-busy"), "false");
+      assert.equal(await button.getAttribute("aria-pressed"), String(next === "on"));
+      assert.deepEqual(await calls(page), [switchCall(bindings[key], next === "on")]);
+    });
+  }
+
   test("Only the integration's confirmed window attribute drives the window indicator", async (t) => {
     const page = await openCard(t);
     const button = icon(page, "window_open");

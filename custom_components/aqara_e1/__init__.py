@@ -143,7 +143,9 @@ class E1Controller(DataUpdateCoordinator):
             self.feed.reset()
             self.recovery.availability_changed()
             self.windows.reset_attempts()
-            room.sync.reset(keep_minimum=True)
+            # Renaming a control can briefly break this binding. The next
+            # room checks the full E1 identity before reusing a filter.
+            room.sync.reset(keep_confirmations=True)
             if not blocked:
                 self.clear_identity_issue()
             else:
@@ -401,6 +403,12 @@ class Room:
         self._entry.async_on_unload(
             async_track_entity_registry_updated_event(self.hass, watch, self._renamed)
         )
+        # A manual switch command and its reply can both arrive during the
+        # first storage read. Listen now, before starting reconciliation.
+        for valve in valves:
+            self._entry.async_on_unload(
+                valve.recovery.watch_requests(pending.get(valve.key, {}))
+            )
         # A repeated OFF produces no state change. Keep observing commands
         # until the regular per-valve listeners can take over synchronously.
         detectors = [v.recovery.detector for v in valves if v.recovery.detector.active]
@@ -425,7 +433,6 @@ class Room:
                 valve.recovery.start(
                     self.sync.guard(valve.windows.climate),
                     lambda v=valve: self._dispatch(v),
-                    pending.get(valve.key, {}),
                 )
             )
         for unsubscribe in (
@@ -527,7 +534,7 @@ class Room:
 
     @callback
     def _connection(self, connected: bool) -> None:
-        self.sync.reset(keep_minimum=True)
+        self.sync.reset()
         if connected and not self.connected:
             self.sync.broker_reconnected()
         self.connected = connected
@@ -599,7 +606,10 @@ class Room:
                 old, new = event.data.get("old_state"), event.data.get("new_state")
                 if self.connected:
                     valve.windows.observe_pause(new)
-                for peer in self.sync.observe(entity_id, old, new):
+                peers = self.sync.observe(
+                    entity_id, old, new, ventilating=valve.windows.saved is not None
+                )
+                for peer in peers:
                     self._dispatch(self.controllers[peer])
                 if self.sync.waiting(entity_id):
                     self._schedule_deadline()
@@ -614,8 +624,7 @@ class Room:
             for valve in self.controllers.values():
                 valve.windows.observe(entity_id, state)
             if self._sync_paused():
-                # The same broker outage can also make a contact unavailable.
-                self.sync.reset(keep_minimum=not self.connected)
+                self.sync.reset()
         else:
             self.temperature.observe(entity_id, state, dt_util.utcnow())
         self._schedule_deadline()

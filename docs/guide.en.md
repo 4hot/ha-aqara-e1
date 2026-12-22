@@ -2,9 +2,9 @@
 
 # Aqara E1 for Home Assistant
 
-**User guide · v0.5.13-beta.4** · [MIT license](../LICENSE)
+**User guide · v0.5.13-beta.5** · [MIT license](../LICENSE)
 
-**Pre-release.** To try [v0.5.13-beta.4](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13-beta.4), back up Home Assistant, open **Aqara E1 → Redownload** in HACS, enable pre-releases and select this version. Restart HA. The stable ZIP links below point to v0.5.12. To roll back, select that version in HACS and restart HA again.
+**Pre-release.** To try [v0.5.13-beta.5](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13-beta.5), back up Home Assistant, open **Aqara E1 → Redownload** in HACS, enable pre-releases and select this version. Restart HA. The stable ZIP links below point to v0.5.12. To roll back, select that version in HACS and restart HA again.
 
 Control one or more [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqtt.io/devices/SRTS-A01.html) devices through Zigbee2MQTT. Create one integration entry per room. Its thermostats share temperature sensors, window contacts and a weekly heating schedule. You can also link their target temperatures, heating modes or both. The setup wizard handles this without YAML or separate automations.
 
@@ -101,12 +101,13 @@ Before using **Set Away preset**, check `away_preset_temperature` on each E1's d
 Open **Settings → Devices & services → Aqara E1**, choose the gear beside the room and select **Open all five sections in one window**. The title lists the thermostat names. If you gave the room a name, it appears first.
 
 - Use the section list or **All sections** on a narrow screen. **Back** and **Next** keep changes as you move between sections. The primary E1 stays in place. You can add or remove other E1s.
-- **Save** applies the whole draft and keeps the editor open. When you close with edits pending, choose **Save and close**, **Keep editing** or **Discard and exit**. To revert to the saved settings, use **Reload** and confirm discarding your draft.
+- **Save** applies the whole draft and keeps the editor open. **Reload** is available whenever you have unsaved changes. Confirm to discard edits across all sections and read the saved values again. To leave without applying changes, close the editor and select **Discard and exit**. You can also choose **Save and close** or **Keep editing**.
 - If someone else saved first, reload and reapply your edits. If the editor reports that it saved the settings but the room is unavailable, check the existing entry and reload. Creating another room could duplicate the setup.
 
-**What the editor shows in v0.5.13-beta.4.**
+**What the editor shows in v0.5.13-beta.5.**
 - A contact restored from Home Assistant's saved state has no confirmed reading yet. Wait for a live report before relying on Open or Closed.
 - An assumed Off for the built-in **Schedule** does not confirm that the device has disabled it. Check the switch on each E1 and wait for its report before enabling the room schedule.
+- Before turning the room schedule on, check that each E1 is available. If a thermostat is offline, unknown or showing a restored state, the editor blocks activation even when its built-in Schedule already shows Off. Wait for fresh reports from both entities. You can keep editing the draft.
 - The room temperature preview uses the same rounding as the integration for both Average and Priority. For example, 20.0 °C and 20.5 °C average to 20.25 °C and the one-decimal reading is 20.2 °C.
 
 You can also open individual sections from the configuration dialog. Wait for ventilation to finish before changing membership. Check the [removal procedure](#combine-or-remove-thermostats) before disconnecting a device.
@@ -136,9 +137,11 @@ The integration records temperature and window sensor identities in the Home Ass
 
 **Saving while a switch responds (v0.5.13-beta.4).** If you turn on Child lock or Valve detection during MQTT recovery, the E1 can reply while the editor is saving other room settings. The integration keeps track of that request for the same switch on the same E1. A matching report within the original confirmation period counts even if the room reloads. Saving settings alone cannot confirm a command.
 
+**Changing a switch while saving.** In Remember mode you can also turn Child lock or Valve detection on or off while the room reloads. If you rename the switch before the reply, the integration checks that it is still the same control on the same E1. The original 30-second confirmation period still applies. A replacement device does not inherit the request.
+
 **Returning control of Window detection.** With **Automatic** and external contacts, the integration can restore the built-in detector on an existing or new E1. It must first see a live **on**, send **off** and receive confirmation from the same E1. If you disable or delete the room, remove that E1 or the last window sensor, turn off recovery or select **Do not control**, the integration tries once to restore **on**.
 
-**When to check Repairs.** Each E1 has 15 seconds to confirm the return. You can finish saving the room while it responds. If no confirmation arrives, see **Settings → System → Repairs**. A live **on** report from that E1 during the next 60 seconds clears its warning automatically if the command still applies. No command is repeated. If the device was unavailable at the start, or the warning remains, verify Window detection manually.
+**When to check Repairs.** Each E1 has 15 seconds to confirm the return. You can finish saving the room while it responds. If no confirmation arrives, see **Settings → System → Repairs**. A live **on** report from that E1 during the next 60 seconds clears its warning automatically if the command still applies. No command is repeated. If the device was unavailable at the start, or the warning remains, verify Window detection manually. Renaming Window detection while waiting for the reply keeps the original deadlines. A live On report from the same switch under its new name counts. The rename sends no extra command.
 
 An E1 already reporting **off** at upgrade stays off. The integration does not infer a previous value from missing data or transfer it to a replacement. A manual change through Home Assistant or an explicit new rule takes precedence. Removal does not turn on child lock, valve detection or the built-in Schedule.
 
@@ -173,7 +176,7 @@ climate_entity: climate.t2
 
 ### Controls and indicators
 
-Hover over an icon or focus it with **Tab** to read its tooltip. A switch updates when Home Assistant confirms the change. If an entity is missing, its control is unavailable.
+Hover over an icon or focus it with **Tab** to read its tooltip. A switch updates when Home Assistant confirms the change. If an entity is missing, its control is unavailable. For Child lock and Valve detection, an estimated state from Home Assistant does not count as a reply from the device. Wait for confirmation before trying again.
 
 | Control or reading | How to use it |
 | --- | --- |
@@ -295,9 +298,13 @@ In v0.5.13-beta.4, saving a room or renaming an external temperature input durin
 
 **Sudden drop to 5 °C.** The integration waits 30 seconds before sharing a new minimum target with other E1s. If the E1 also reports Off during this time, both changes stay local. Switching off at an established minimum still syncs. A fault reported after 30 seconds may arrive too late to prevent the change from spreading.
 
+**Reconnecting or briefly opening a window.** Suppose a thermostat reconnects at 23.5 °C and reports 5 °C two seconds later. If Off follows 12 seconds after that, its partner keeps heating. The same protection applies if a contact opens and closes before ventilation starts, even if the drop occurs while the window is open. The 30 seconds start at the drop. Normal ventilation rules still apply if the window stays open.
+
 **Brief disconnect during the 30 seconds (v0.5.13-beta.4).** If the target drops from 23.5 °C to 5 °C, the E1 or MQTT broker briefly disconnects and the E1 reports Off 12 seconds after the drop, the other radiator keeps its settings. The deadline runs from the original drop. It is not extended by that brief outage. These short pauses apply within the running Home Assistant instance.
 
 **Editing a room during the pause (since v0.5.13-beta.3).** Saving room settings or renaming an external temperature input preserves the remaining time on the same E1’s 30-second protection period. For example, four seconds after a sudden drop to 5 °C you save a different sensor fallback delay. Eight seconds later the E1 reports Off. The other thermostat continues heating. This applies to room reloads while HA is running. A replacement E1 does not inherit the previous device’s state.
+
+**Two quick changes.** If the first E1 goes from 24 to 25 °C or from Off to Heat and you save the room before the second E1 replies, those replies are still recognised as confirmations. Renaming a temperature input has the same effect as a room reload. The first E1 does not receive its own commands back. This tracking is temporary and does not survive a full Home Assistant restart.
 
 **Recovery.** With target synchronization enabled, an E1 still at the minimum in Manual after the fault pause can recover its target from a healthy E1. If several healthy E1s are available, their targets must agree. For example, if both radiators are off and A still shows 22.5 °C while B reset to 5 °C, only B receives 22.5 °C. Both stay off and keep their presets. With heating on, an active room schedule takes priority and preserves the manual target. Installing the update alone leaves existing differences in place.
 

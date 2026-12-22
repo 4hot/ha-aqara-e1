@@ -12,7 +12,7 @@ from .discovery import mqtt_sibling
 
 _REPORT_GAP = timedelta(seconds=5)
 # Setup and valve alarms can trail the first frost report by well over 5 s.
-_MINIMUM_GAP = timedelta(seconds=30)
+MINIMUM_GAP = timedelta(seconds=30)
 
 
 def _away_value(hass: HomeAssistant, climate: State) -> float | None:
@@ -103,6 +103,4 @@ class AwayTransition:
             # Release as an edit only if neither Away nor a reset follows.
             self.before = previous
             self.dial_from = old
-            self.deadline = dt_util.utcnow() + (
-                _MINIMUM_GAP if minimum else _REPORT_GAP
-            )
+            self.deadline = dt_util.utcnow() + (MINIMUM_GAP if minimum else _REPORT_GAP)

@@ -90,6 +90,7 @@ const AQARA_TEXT = {
     on: 'On',
     off: 'Off',
     unknown: 'Unavailable',
+    unconfirmed: 'No confirmation from the thermostat yet',
     heating: 'Heating',
     heat_on: 'Turn on heating',
     heat_off: 'Turn off heating',
@@ -164,6 +165,7 @@ const AQARA_TEXT = {
     on: 'Вкл.',
     off: 'Выкл.',
     unknown: 'Недоступно',
+    unconfirmed: 'Пока нет подтверждения от термостата',
     heating: 'Обогрев',
     heat_on: 'Включить обогрев',
     heat_off: 'Выключить обогрев',
@@ -238,6 +240,7 @@ const AQARA_TEXT = {
     on: 'Увімк.',
     off: 'Вимк.',
     unknown: 'Недоступно',
+    unconfirmed: 'Поки немає підтвердження від термостата',
     heating: 'Обігрів',
     heat_on: 'Увімкнути обігрів',
     heat_off: 'Вимкнути обігрів',
@@ -388,7 +391,9 @@ function aqaraState(hass, config, previous) {
     if (field === 'schedule') continue;
     const id = member[field];
     // Only device switches explicitly linked by the integration can be written.
-    icons[field] = id?.startsWith('switch.') && id !== roomId ? binary(states[id]) : null;
+    const control = id?.startsWith('switch.') && id !== roomId ? states[id] : null;
+    // An optimistic MQTT update must not complete the pending command.
+    icons[field] = control?.attributes?.assumed_state ? null : binary(control);
   }
   // Before 0.5.11 every switch carried the full room map.
   if ((room.member_count ?? Object.keys(room.members).length) > 1) {
@@ -1858,6 +1863,10 @@ class AqaraE1Card extends HTMLElement {
       schedule: text.phases[state.phase],
     };
     for (const [key, value] of Object.entries(state.icons)) {
+      if (key === 'child_lock' || key === 'valve_detection') {
+        const control = states[state.sources[key]];
+        if (control?.attributes?.assumed_state && binary(control) !== null) labels[key] = text.unconfirmed;
+      }
       labels[key] ??=
         value === null ? text.unknown : (text.status[key]?.[Number(value)] ?? (value ? text.on : text.off));
     }

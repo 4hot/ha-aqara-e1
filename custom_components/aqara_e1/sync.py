@@ -13,7 +13,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from homeassistant.util.hass_dict import HassKey
 
-from .away import AwayTransition
+from .away import MINIMUM_GAP, AwayTransition
 from .const import CONF_SYNC_MODE, CONF_SYNC_TEMPERATURE, DOMAIN
 from .guard import GuardPause, ValveGuard
 from .schedule import (
@@ -74,14 +74,25 @@ def _setpoint(state: State | None) -> float | None:
 
 
 @dataclass(frozen=True)
+class _Confirmation:
+    """A match for an already issued command, never an instruction to resend."""
+
+    field: str
+    value: Value
+    deadline: datetime
+    previous: Value | None
+
+
+@dataclass(frozen=True)
 class _Pause:
-    """Protection for one known E1, without queued edits or acknowledgements."""
+    """Protection for one known E1, without queued edits."""
 
     manual: float | None
     diagnostic: GuardPause | None
     minimum_until: datetime | None
     resume_at: datetime | None
     offline: bool
+    confirmations: tuple[_Confirmation, ...]
 
 
 type _Identity = tuple[str, str, str]
@@ -135,8 +146,26 @@ class RoomSync:
         }
         self._minimum_until: dict[str, datetime] = {}
 
+    def _confirmations(
+        self, name: str, identity: _Identity
+    ) -> tuple[_Confirmation, ...]:
+        """Resolve the same registry entry even if HA already renamed its climate."""
+        registry = er.async_get(self.hass)
+        item_id, uid, device_id = identity
+        current = registry.async_get_entity_id("climate", "mqtt", uid)
+        if not current or not (item := registry.async_get(current)):
+            return ()
+        state = self.hass.states.get(current)
+        if item.id != item_id or item.device_id != device_id or not _available(state):
+            return ()
+        return tuple(
+            _Confirmation(key, value, deadline, _value(state, key))
+            for key in self._keys
+            for value, deadline in self._outstanding(name, key).items()
+        )
+
     def save_pauses(self, entry_id: str) -> None:
-        """Transfer only active protection, never commands or acknowledgements."""
+        """Transfer only active protection and unexpired confirmation filters."""
         now = dt_util.utcnow()
         pauses = {}
         for name, identity in self._identities.items():
@@ -144,11 +173,13 @@ class RoomSync:
             until = self._minimum_until.get(name)
             resume = self._resume_at.get(name)
             offline = name in self._resume_at and resume is None
+            confirmations = self._confirmations(name, identity)
             if (
                 diagnostic
                 or (until and until > now)
                 or (resume and resume > now)
                 or offline
+                or confirmations
             ):
                 pauses[identity] = _Pause(
                     self._repairs.get(name, self._last_manual.get(name)),
@@ -156,6 +187,7 @@ class RoomSync:
                     until,
                     resume,
                     offline,
+                    confirmations,
                 )
         if pauses:
             self.hass.data.setdefault(_PAUSES, {})[entry_id] = pauses
@@ -193,6 +225,19 @@ class RoomSync:
             pause = pauses.get(self._identities.get(name))
             diagnostic = None
             if pause:
+                # Keep the original deadline, even across repeated reloads.
+                # A changed value already present at setup can be an answer
+                # received during the gap. Do not mask a later user edit.
+                if _available(state) and not self._paused():
+                    for ack in pause.confirmations:
+                        if ack.deadline <= now or ack.field not in self._keys:
+                            continue
+                        if (
+                            ack.value != ack.previous
+                            and _value(state, ack.field) == ack.value
+                        ):
+                            continue
+                        self._outstanding(name, ack.field)[ack.value] = ack.deadline
                 # Only a previously live E1 can be returning from an outage.
                 # A room reload must neither restart the grace period nor
                 # apply one to a newly discovered thermostat's first edit.
@@ -232,13 +277,12 @@ class RoomSync:
     def schedule_paused(self, member: str) -> bool:
         return self._guards[member].active
 
-    def reset(self, *, keep_minimum: bool = False) -> None:
-        """Discard queued commands even on a transient identity mismatch."""
-        if not keep_minimum:
-            self._minimum_until.clear()
+    def reset(self, *, keep_confirmations: bool = False) -> None:
+        """Discard commands, retaining the deadline for a delayed reset report."""
         for changes in self._pending.values():
             changes.clear()
-        self._expected.clear()
+        if not keep_confirmations:
+            self._expected.clear()
         for transition in self._away.values():
             transition.reset()
 
@@ -268,7 +312,39 @@ class RoomSync:
     def waiting(self, source: str) -> bool:
         return self._away[source].deadline is not None or source in self._minimum_until
 
-    def observe(self, source: str, old: State | None, new: State | None) -> set[str]:
+    def _paused_minimum(
+        self, source: str, old: State | None, new: State | None
+    ) -> None:
+        """Remember a possible split reset without queuing a dial command."""
+        if not _available(new):
+            return
+        value = _value(new, "temperature")
+        if (
+            new.state != "heat"
+            or _value(new, "preset_mode") == "away"
+            or value is None
+            or value != new.attributes.get("min_temp")
+        ):
+            self._minimum_until.pop(source, None)
+            return
+        previous = (
+            _value(old, "temperature")
+            if _available(old)
+            else self._last_manual.get(source)
+        )
+        if (
+            isinstance(previous, (int, float))
+            and previous > value
+            and (not _available(old) or _value(old, "preset_mode") != "away")
+            and value not in self._outstanding(source, "temperature")
+            and "away" not in self._outstanding(source, "preset_mode")
+            and not self._members[source].expects(value)
+        ):
+            self._minimum_until.setdefault(source, dt_util.utcnow() + MINIMUM_GAP)
+
+    def observe(
+        self, source: str, old: State | None, new: State | None, *, ventilating: bool
+    ) -> set[str]:
         """Resolve ambiguous Away temperatures before either schedule or sync sees an edit."""
         schedule = self._members[source]
         transition = self._away[source]
@@ -282,14 +358,20 @@ class RoomSync:
             schedule.preserve_manual()
             return set()
         if self._paused():
-            # Availability events can also arrive while MQTT is offline.
-            # Ventilation explicitly clears the minimum when the window opens.
-            self.reset(keep_minimum=True)
+            # A brief opening may end before any ventilation command. Only
+            # an actual intervention owns temporary Off and Away reports.
+            if ventilating:
+                self._minimum_until.pop(source, None)
+            else:
+                self._paused_minimum(source, old, new)
+            self.reset()
             schedule.observe(old, new, paused=True)
             return set()
         if not _available(old) or not _available(new):
             if source not in self._resume_at and _available(new):
                 self._last_manual[source] = _setpoint(new)
+            elif source in self._resume_at:
+                self._paused_minimum(source, old, new)
             # A brief outage does not disprove a sudden minimum. Keep only
             # its original deadline, never the held dial command.
             self._discard_edits(source)
@@ -298,6 +380,7 @@ class RoomSync:
 
         resume = self._resume_at.get(source)
         if resume is not None and dt_util.utcnow() < resume:
+            self._paused_minimum(source, old, new)
             # MQTT can expose a cached state before the live report. Keep
             # corrections local, including any delayed frost setpoint.
             if transition.before is not None or "away" in self._outstanding(
@@ -580,7 +663,7 @@ class RoomSync:
             if key not in pending:
                 continue
             if self._paused():
-                self.reset(keep_minimum=True)
+                self.reset()
                 return
             origin, value = pending.pop(key)
             if self.isolated(target):

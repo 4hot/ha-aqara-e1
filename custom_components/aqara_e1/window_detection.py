@@ -14,7 +14,11 @@ from homeassistant.core import Context, Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
-from homeassistant.helpers.event import async_call_later, async_track_state_change_event
+from homeassistant.helpers.event import (
+    async_call_later,
+    async_track_entity_registry_updated_event,
+    async_track_state_change_event,
+)
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.translation import async_get_translations
 from homeassistant.util import dt as dt_util
@@ -247,13 +251,15 @@ def _watch_return(
     issue: str,
     climate: str,
     name: str,
+    switch_id: str,
     context: Context,
-    valid: Callable[[], bool],
+    valid: Callable[[str], bool],
 ) -> Callable[[], None]:
     """Observe one command beyond room reload. Never retry a device write."""
     pending = hass.data.setdefault(_PENDING, {})
     registry = ir.async_get(hass)
     expected = registry.async_get_issue(DOMAIN, issue)
+    entities = er.async_get(hass)
     cancel: list[Callable[[], None]] = []
 
     @callback
@@ -270,7 +276,7 @@ def _watch_return(
         if registry.async_get_issue(DOMAIN, issue) is not expected:
             stop()
             return True
-        if valid() and _live(hass, name) == "on":
+        if valid(name) and _live(hass, name) == "on":
             stop()
             ir.async_delete_issue(hass, DOMAIN, issue)
             return True
@@ -287,15 +293,41 @@ def _watch_return(
         # A second OFF can express intent without changing the HA state.
         if event.context.id == context.id:
             return
-        if await async_targeted_switches(hass, event, {name}):
+        switch = entities.async_get(switch_id)
+        if switch and await async_targeted_switches(hass, event, {switch.entity_id}):
             stop()
+
+    @callback
+    def renamed(event: Event) -> None:
+        """Move just the listeners. Never renew a deadline or resend the command."""
+        nonlocal name, unwatch
+        if pending.get(issue) is not stop or not event.data.get("old_entity_id"):
+            return
+        switch = entities.async_get(switch_id)
+        if switch and switch.entity_id != name:
+            unwatch()
+            name = switch.entity_id
+            unwatch = watch()
+            # The first live report under the new name may already be available.
+            check()
+
+    def watch() -> Callable[[], None]:
+        state = async_track_state_change_event(hass, [name], check)
+        changes = async_track_entity_registry_updated_event(hass, name, renamed)
+
+        def detach() -> None:
+            state()
+            changes()
+
+        return detach
 
     # Keep both deadlines relative to dispatch. No wait inside the room's
     # unload lock, and no config-entry listener left after the grace period.
     pending[issue] = stop
+    unwatch = watch()
     cancel.extend(
         (
-            async_track_state_change_event(hass, [name], check),
+            lambda: unwatch(),
             hass.bus.async_listen(
                 EVENT_CALL_SERVICE, edited, event_filter=switch_command
             ),
@@ -334,16 +366,15 @@ async def async_release_detector(
         registry, registry.async_get(climate), "switch", "switch_window_detection"
     )
 
-    def valid():
+    def valid(candidate: str) -> bool:
         return bool(
-            name
-            and mqtt.is_connected(hass)
+            mqtt.is_connected(hass)
             and owns()
             and _live(hass, climate) in ("heat", "off")
-            and _identity(hass, uid, name) == data
+            and _identity(hass, uid, candidate) == data
         )
 
-    if not valid() or _live(hass, name) not in ("on", "off"):
+    if not name or not valid(name) or _live(hass, name) not in ("on", "off"):
         _warn(hass, issue, climate)
         return
     # An authorized OFF may leave the state unchanged while storage is busy.
@@ -355,7 +386,7 @@ async def async_release_detector(
         return
 
     context = Context()
-    stop = _watch_return(hass, issue, climate, name, context, valid)
+    stop = _watch_return(hass, issue, climate, name, data["switch"], context, valid)
     try:
         async with asyncio.timeout(_SEND_SECONDS):
             await hass.services.async_call(

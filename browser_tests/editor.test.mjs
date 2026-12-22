@@ -92,14 +92,7 @@ async function openEditor(t, { language = "ru", width = 770, dark = false, data 
         config: { time_zone: "Europe/Kyiv" },
         themes: { darkMode: dark },
         user: { is_admin: true },
-        states: Object.fromEntries(
-          data.members
-            .filter((m) => m.native_entity_id)
-            .map((m) => [
-              m.native_entity_id,
-              { state: m.native === null ? "unavailable" : m.native ? "on" : "off" },
-            ]),
-        ),
+        states: Object.fromEntries(data.members.map((m) => [m.entity_id, { state: "heat" }])),
         async callWS(message) {
           window.calls.push(structuredClone(message));
           if (message.type === get) return structuredClone(data);
@@ -128,6 +121,11 @@ async function openEditor(t, { language = "ru", width = 770, dark = false, data 
           return structuredClone(data);
         },
       };
+      for (const m of data.members) {
+        if (m.native_entity_id) {
+          hass.states[m.native_entity_id] = { state: m.native === null ? "unavailable" : m.native ? "on" : "off" };
+        }
+      }
       editor.panel = { config: {} };
       editor.route = { prefix: location.pathname, path: "" };
       editor.hass = hass;
@@ -309,6 +307,17 @@ describe("Aqara E1 schedule editor", () => {
       assert.match(await warning.innerText(), /t3 .*Schedule/);
       assert.ok(await page.locator("#e1-save").isEnabled());
       await setSwitch("off");
+      assert.ok(await warning.isHidden());
+      await page.evaluate(() => {
+        delete hass.states["climate.t3"];
+        editor.hass = hass;
+      });
+      assert.match(await warning.innerText(), /t3/);
+      assert.ok(await page.locator("#e1-save").isDisabled());
+      await page.evaluate(() => {
+        hass.states["climate.t3"] = { state: "off" };
+        editor.hass = hass;
+      });
       assert.ok(await warning.isHidden());
       assert.equal(await rows(page).count(), 1);
       assert.equal((await calls(page)).length, 1);

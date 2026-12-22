@@ -5,10 +5,10 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from homeassistant.components import persistent_notification
+from homeassistant.components import mqtt, persistent_notification
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_CALL_SERVICE
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
@@ -112,6 +112,7 @@ class ValveRecovery:
         self._memory: dict[str, str] = {}
         self._edits: dict[str, tuple[str, datetime]] = {}
         self._requests: _Pending = {}
+        self._renamed: dict[str, State] = {}
         self._issued: set[str] = set()
         self._due: datetime | None = None
         self._attempts: dict[str, int] = {}
@@ -136,13 +137,19 @@ class ValveRecovery:
                 k: data[k] for k in _SWITCHES if data.get(k) in ("on", "off")
             }
 
-    def start(
-        self, guard: ValveGuard, wake: Callable[[], None], pending: _Pending
-    ) -> Callable[[], None]:
+    def watch_requests(self, pending: _Pending) -> Callable[[], None]:
+        """Watch once per valve, including the time spent loading snapshots."""
+        self._requests = pending
+        return self.hass.bus.async_listen(
+            EVENT_CALL_SERVICE, self._requested, event_filter=switch_command
+        )
+
+    def start(self, guard: ValveGuard, wake: Callable[[], None]) -> Callable[[], None]:
         """Resolve optional MQTT siblings on startup and after discovery or renames."""
         self._guard = guard
         self._wake = wake
         self._available = self._live()
+        pending, self._requests = self._requests, {}
         self._bind()
         # Initial binding resets a switch's previous requests. Restore only
         # those for the very same controls, keeping the original deadline.
@@ -162,16 +169,9 @@ class ValveRecovery:
             er.EVENT_ENTITY_REGISTRY_UPDATED, self._registry_changed
         )
 
-        cancel_request = self.hass.bus.async_listen(
-            EVENT_CALL_SERVICE,
-            self._requested,
-            event_filter=switch_command,
-        )
-
         @callback
         def stop() -> None:
             cancel()
-            cancel_request()
             if self._unsubscribe:
                 self._unsubscribe()
             if self._notice:
@@ -187,17 +187,22 @@ class ValveRecovery:
 
     @callback
     def _registry_changed(self, event) -> None:
-        if event.data["entity_id"].startswith("switch.") and self._bind():
+        if event.data["entity_id"].startswith("switch.") and self._bind(
+            event.data.get("old_entity_id")
+        ):
             self._wake()
 
-    def _bind(self) -> bool:
-        controls = {
+    def _resolve(self) -> dict[str, str]:
+        return {
             field: entity_id
             for field in _SWITCHES
             if self._enabled
             and self.policy[field] != "ignore"
             and (entity_id := self._switch(field))
         }
+
+    def _bind(self, renamed_from: str | None = None) -> bool:
+        controls = self._resolve()
         if controls == self._controls:
             return False
         if self._unsubscribe:
@@ -205,8 +210,24 @@ class ValveRecovery:
             self._unsubscribe = None
         for field in _SWITCHES:
             name = controls.get(field)
-            if name != self._controls.get(field):
-                self._switch_reset(field, name)
+            old = self._controls.get(field)
+            if name == old:
+                continue
+            if (
+                name
+                and old
+                and old == renamed_from
+                and (request := self._requests.get(field))
+                and request.until >= dt_util.utcnow()
+                and self._recipient(name) == request.recipient
+                and (state := self.hass.states.get(name))
+                and self._read(name) in ("on", "off")
+            ):
+                # HA publishes the current state under the new name with
+                # old_state=None. Exempt only that exact rename event.
+                self._renamed[field] = state
+                continue
+            self._switch_reset(field, name)
         self._controls = controls
         if controls:
             self._unsubscribe = async_track_state_change_event(
@@ -216,6 +237,7 @@ class ValveRecovery:
 
     def _switch_reset(self, field: str, name: str | None) -> None:
         """A single rediscovery cannot invalidate a sibling's pending command."""
+        self._renamed.pop(field, None)
         self._requests.pop(field, None)
         self._edits.pop(field, None)
         if field == FIELD:
@@ -244,19 +266,25 @@ class ValveRecovery:
 
     async def _requested(self, event) -> None:
         """Track HA's selected switches. Remember a change only on MQTT confirmation."""
-        if not self._controls:
+        loading = self._guard is None
+        if loading and not event.context.user_id:
+            return
+        controls = self._resolve() if loading else self._controls
+        if not controls:
             return
         # A permission lookup may yield while an entity_id is being reused.
         recipients = {
             name: recipient
-            for name in self._controls.values()
+            for name in controls.values()
             if (recipient := self._recipient(name))
         }
+        before = {name: self._read(name) for name in recipients}
+        until = dt_util.utcnow() + timedelta(seconds=30)
         names = await async_targeted_switches(self.hass, event, set(recipients))
         names = {name for name in names if self._recipient(name) == recipients[name]}
         if not names:
             return
-        if self.detector.active and self._controls.get(FIELD) in names:
+        if not loading and self.detector.active and controls.get(FIELD) in names:
             self.detector.edited(event.context)
             self._wake()
 
@@ -264,29 +292,26 @@ class ValveRecovery:
             (self._incident and not event.context.user_id)
             or not self._enabled
             or not self._live()
-            or self._guard.active
+            or (self._guard and self._guard.active)
         ):
             return
-        for field, name in self._controls.items():
+        for field, name in controls.items():
             if (
                 name not in names
+                or self._switch(field) != name
                 or self.policy[field] != "remember"
                 or (field == "schedule" and self._owns_schedule())
                 or (field in self._attempts and not event.context.user_id)
             ):
                 continue
             service = event.data["service"]
-            current = self._read(name)
+            current = before[name]
             target = {"turn_on": "on", "turn_off": "off"}.get(service)
             if service == "toggle" and current in ("on", "off"):
                 target = "off" if current == "on" else "on"
             self._requests.pop(field, None)
-            if target and target != current:
-                self._requests[field] = _Confirmation(
-                    target,
-                    dt_util.utcnow() + timedelta(seconds=30),
-                    recipients[name],
-                )
+            if target and target != current and current in ("on", "off"):
+                self._requests[field] = _Confirmation(target, until, recipients[name])
 
     @callback
     def _reported(self, event) -> None:
@@ -304,6 +329,12 @@ class ValveRecovery:
         ):
             for field, name in self._controls.items():
                 if name == event.data["entity_id"]:
+                    if (
+                        old is None
+                        and new is not None
+                        and self._renamed.pop(field, None) is new
+                    ):
+                        break
                     self._switch_reset(field, name)
                     break
         self._wake()
@@ -311,7 +342,7 @@ class ValveRecovery:
     def _live(self) -> bool:
         state = self.hass.states.get(self.climate)
         return bool(
-            self._online()
+            (mqtt.is_connected(self.hass) if self._guard is None else self._online())
             and self.feed.identity.matches()
             and state
             and state.state in ("heat", "off")
@@ -324,6 +355,7 @@ class ValveRecovery:
         if self._enabled:
             self._edits.clear()
             self._requests.clear()
+            self._renamed.clear()
             self._issued.clear()
             self._due = dt_util.utcnow() + self._delay
             self._attempts.clear()
