@@ -164,6 +164,11 @@ async def test_calibration_guard_expires(
         assert not _commands(mqtt_mock)
         assert hass.states.is_state(CLIMATES[1 - index], "heat")
         await _advance(hass, freezer, 2)
+        assert _commands(mqtt_mock) == [
+            (f"{source}/set/occupied_heating_setpoint", "23.5", 0, False)
+        ]
+        assert hass.states.is_state(CLIMATES[index], "off")
+        mqtt_mock.async_publish.reset_mock()
         await _report(hass, "external", target=23.5, topic=source)
         assert not _commands(mqtt_mock)
         await _report(hass, "external", target=23, topic=source)
@@ -243,7 +248,10 @@ async def test_frost_drop_and_off_without_diagnostics(
         await _report(hass, "external", mode="off", target=5, topic=source)
         # A pending split-Away timer must not forward the reset later either.
         await _advance(hass, freezer, 31)
-        assert not _commands(mqtt_mock)
+        assert _commands(mqtt_mock) == [
+            (f"{source}/set/occupied_heating_setpoint", "22.5", 0, False)
+        ]
+        assert hass.states.is_state(CLIMATES[index], "off")
         assert hass.states.is_state(peer, "heat")
         assert hass.states.get(peer).attributes["temperature"] == 22.5
     finally:

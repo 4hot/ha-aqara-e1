@@ -11,6 +11,8 @@ from homeassistant.util import dt as dt_util
 from .discovery import mqtt_sibling
 
 _REPORT_GAP = timedelta(seconds=5)
+# Setup and valve alarms can trail the first frost report by well over 5 s.
+_MINIMUM_GAP = timedelta(seconds=30)
 
 
 def _away_value(hass: HomeAssistant, climate: State) -> float | None:
@@ -52,9 +54,16 @@ class AwayTransition:
         preset = new.attributes.get("preset_mode")
         previous = old.attributes.get("temperature")
         target = new.attributes.get("temperature")
+        minimum = target == new.attributes.get("min_temp")
+        # While already Off, keep a sudden minimum only as evidence for
+        # a delayed alarm. An Off edit must never turn into a live dial edit.
+        if old.state != new.state:
+            self.reset()
         if (
-            new.state != "heat"
-            or old.state != "heat"
+            (
+                (old.state != "heat" or new.state != "heat")
+                and not (old.state == "off" and minimum and preset != "away")
+            )
             or preset not in ("manual", "auto", "away")
             or not isinstance(previous, (int, float))
             or not isfinite(previous)
@@ -74,11 +83,11 @@ class AwayTransition:
             self.deadline = self.dial_from = None
             return
 
-        if was_away:
+        if was_away and (not minimum or self.before is not None):
             if (
                 self.before is not None
                 and target != self.before
-                and (target == previous or target == _away_value(hass, new))
+                and (minimum or target == previous or target == _away_value(hass, new))
             ):
                 # Wait for the second half of a split restore. An actual edit
                 # or late self-recovery cancels this timer.
@@ -89,12 +98,11 @@ class AwayTransition:
         if target == previous:
             return
         self.reset()
-        if not expected and target in (
-            new.attributes.get("min_temp"),
-            _away_value(hass, new),
-        ):
+        if not expected and (minimum or target == _away_value(hass, new)):
             # A reset can report the minimum even if Away is configured higher.
             # Release as an edit only if neither Away nor a reset follows.
             self.before = previous
             self.dial_from = old
-            self.deadline = dt_util.utcnow() + _REPORT_GAP
+            self.deadline = dt_util.utcnow() + (
+                _MINIMUM_GAP if minimum else _REPORT_GAP
+            )

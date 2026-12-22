@@ -176,8 +176,8 @@ async def test_both_stuck_or_interrupted(hass, mqtt_mock, freezer, source, chang
     assert await hass.config_entries.async_unload(entry.entry_id)
 
 
-@pytest.mark.parametrize("target", [5, 12.5])
-async def test_real_dial_at_away_temperature(hass, mqtt_mock, freezer, target):
+@pytest.mark.parametrize(("target", "delay"), [(5, 30), (12.5, 5)])
+async def test_real_dial_at_away_temperature(hass, mqtt_mock, freezer, target, delay):
     """The same number without an Away report is a valid, synchronized edit."""
     entry = await _setup_room(
         hass, mqtt_mock, sync_temperature=True, sync_mode=True, initial_target=23.5
@@ -185,7 +185,7 @@ async def test_real_dial_at_away_temperature(hass, mqtt_mock, freezer, target):
     other = f"{TOPIC}2"
     await _report(hass, "external", target=23.5, away_target=target)
     await _report(hass, "external", target=target, away_target=target)
-    await _advance(hass, freezer, 4)
+    await _advance(hass, freezer, delay - 1)
     assert not _commands(mqtt_mock)
     await _advance(hass, freezer, 1)
     assert _setpoints(mqtt_mock) == [(other, target)]

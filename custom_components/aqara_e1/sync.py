@@ -53,6 +53,23 @@ def _value(state: State, key: str) -> Value | None:
     return None
 
 
+def _setpoint(state: State | None) -> float | None:
+    """A trustworthy manual setpoint, including a powered-off E1."""
+    if not _available(state) or _value(state, "preset_mode") != "manual":
+        return None
+    value = _value(state, "temperature")
+    low = state.attributes.get("min_temp")
+    high = state.attributes.get("max_temp")
+    if (
+        isinstance(value, (int, float))
+        and isinstance(low, (int, float))
+        and isinstance(high, (int, float))
+        and low <= value <= high
+    ):
+        return value
+    return None
+
+
 class RoomSync:
     """Queue only changed fields. Each valve drains its own queue under its lock."""
 
@@ -82,11 +99,18 @@ class RoomSync:
         self._away = {member: AwayTransition() for member in members}
         self._resume_at: dict[str, datetime | None] = {}
         self._guards = {name: ValveGuard(hass, name) for name in members}
+        # Only a detected incident arms a repair. Remember the pre-reset
+        # baseline once, before a second warning can replace it with frost.
+        self._repairs: dict[str, float | None] = {}
+        self._last_manual: dict[str, float | None] = {}
 
     def start(self, changed: Callable[[str], None]) -> Iterator[Callable[[], None]]:
         """Track live diagnostics and include their deadlines in the room timer."""
 
         def isolate(name: str) -> None:
+            # The live HA state may already contain the reset minimum when
+            # diagnostics and climate reports arrive in the same event loop.
+            self._repairs.setdefault(name, self._last_manual.get(name))
             self._pending[name].clear()
             for pending in self._pending.values():
                 for key, (origin, _) in list(pending.items()):
@@ -98,7 +122,8 @@ class RoomSync:
             self._members[name].preserve_manual()
             changed(name)
 
-        for guard in self._guards.values():
+        for name, guard in self._guards.items():
+            self._last_manual[name] = _setpoint(self.hass.states.get(name))
             yield guard.start(isolate)
 
     def isolated(self, member: str) -> bool:
@@ -135,6 +160,7 @@ class RoomSync:
     def deadlines(self) -> Iterator[datetime | None]:
         yield from (a.deadline for a in self._away.values())
         yield from (guard.until for guard in self._guards.values())
+        yield from (self._resume_at.get(name) for name in self._repairs)
 
     def waiting(self, source: str) -> bool:
         return self._away[source].deadline is not None
@@ -157,6 +183,8 @@ class RoomSync:
             schedule.observe(old, new, paused=True)
             return set()
         if not _available(old) or not _available(new):
+            if source not in self._resume_at and _available(new):
+                self._last_manual[source] = _setpoint(new)
             self._pending[source].clear()
             transition.reset()
             for key in _SERVICES:
@@ -223,6 +251,8 @@ class RoomSync:
         )
         waiting = self.waiting(source) or recovered
         generated = schedule.observe(old, new, paused=waiting)
+        if not self.waiting(source) and (manual := _setpoint(new)) is not None:
+            self._last_manual[source] = manual
         return self._mirror(source, old, new, waiting or generated, before)
 
     def release_dials(self, now: datetime) -> None:
@@ -244,6 +274,7 @@ class RoomSync:
             transition.reset()
             new = self.hass.states.get(source)
             if not self._paused() and self._trusted(source) and _available(new):
+                self._last_manual[source] = _setpoint(new)
                 generated = self._members[source].observe(old, new, paused=False)
                 self._mirror(source, old, new, generated, None, dial_only=True)
 
@@ -292,6 +323,10 @@ class RoomSync:
         # A mode confirmation can include a temporary setpoint from the E1.
         if mode_ack:
             changes.pop("temperature", None)
+            if self._away[source].dial_from and _value(new, "temperature") != _value(
+                old, "temperature"
+            ):
+                self._away[source].reset()
         if not changes:
             return set()
         for key in changes:
@@ -313,8 +348,66 @@ class RoomSync:
                 peers.add(target)
         return peers
 
+    def _peer_target(self, target: str, now: datetime) -> tuple[str, float] | None:
+        """Use live, settled peers only. Never resolve a tie by registry order."""
+        candidate = None
+        for peer in self._members:
+            if (
+                peer == target
+                or not self._trusted(peer)
+                or self.isolated(peer)
+                or self.waiting(peer)
+                or self._pending[peer]
+                or (self._resume_at.get(peer) or now) > now
+                or native_state(self.hass, peer) is not False
+            ):
+                continue
+            state = self.hass.states.get(peer)
+            value = _setpoint(state)
+            if state is None or value is None:
+                continue
+            if value == state.attributes["min_temp"] or (
+                candidate and value != candidate[1]
+            ):
+                return None
+            candidate = (peer, value)
+        return candidate
+
+    def _repair(self, target: str, now: datetime) -> float | None:
+        """Recheck under the valve lock. Never restore power or presets."""
+        if self.isolated(target) or self._paused() or not self._trusted(target):
+            return None
+        state = self.hass.states.get(target)
+        if not _available(state) or (self._resume_at.get(target) or now) > now:
+            return None
+        baseline = self._repairs.pop(target)
+        current = _setpoint(state)
+        if current is not None and current != state.attributes["min_temp"]:
+            self._last_manual[target] = current
+        if (
+            current is None
+            or current != state.attributes["min_temp"]
+            or current == baseline
+            or self.waiting(target)
+            or self._pending[target]
+            or native_state(self.hass, target) is not False
+        ):
+            return None
+        schedule = self._members[target]
+        if state.state == "heat" and (
+            schedule.active or current_interval(schedule.plan, now)
+        ):
+            # A slot can begin during calibration. Never use the reset
+            # minimum as its manual baseline or issue a second sync write.
+            return baseline
+        if "temperature" in self._keys and (peer := self._peer_target(target, now)):
+            self._pending[target]["temperature"] = peer
+        return None
+
     def restore(self, source: str, now: datetime) -> float | None:
-        """Repair only a valve still showing Away. Let an active HA slot win."""
+        """Repair a detected reset or split Away response. Let an HA slot win."""
+        if source in self._repairs:
+            return self._repair(source, now)
         transition = self._away[source]
         if transition.dial_from or not transition.deadline or self.isolated(source):
             return None

@@ -220,7 +220,11 @@ Enabling synchronization leaves existing targets and modes in place. The integra
 
 **After a disconnect.** For the first five seconds after an E1 becomes available, it can receive changes from another valve, but its own reports stay local. This avoids copying cached values or a delayed preset to other radiators. If you want to change the whole room, use a valve that stayed online or wait five seconds before turning the dial on the returning E1.
 
-**Calibration, restarts and valve alarms (beta.4).** Enable the optional diagnostic entities for each E1 in Home Assistant. While an E1 reports `setup=on`, `calibrated=off` or `valve_alarm=on`, its schedule and synchronization in both directions pause. Other E1s continue working. Allow 30 seconds after all warnings clear, after pressing the calibration button in Home Assistant or after `power_outage_count` changes. Pending sync commands are discarded. Make any room-wide adjustment again after the pause. Even without diagnostics, an unexpected drop to the minimum and Off in one report or within five seconds stay local. An ordinary Off at an established minimum still syncs. Without diagnostic signals, an Off report alone looks like a manual shutdown. If the alarm persists, check the valve and thermostat.
+**Calibration, restarts and valve alarms.** Enable the optional diagnostic entities for each E1 in Home Assistant. During setup (`setup=on`), incomplete calibration (`calibrated=off`) or a valve alarm (`valve_alarm=on`), the affected E1 pauses its schedule and stops sending and receiving room changes. Other E1s continue working. The integration discards pending sync commands. The pause ends 30 seconds after the last warning clears, the calibration button is pressed in Home Assistant or `power_outage_count` changes. If an alarm persists, check the valve and thermostat.
+
+**Sudden drop to 5 °C (beta.5).** The integration waits 30 seconds before sharing a new minimum target with other E1s. If the E1 also reports Off during this time, both changes stay local. Switching off at an established minimum still syncs. A fault reported after 30 seconds may arrive too late to prevent the change from spreading.
+
+**Recovery (beta.5).** With target synchronization enabled, an E1 still at the minimum in Manual after the fault pause can recover its target from a healthy E1. If several healthy E1s are available, their targets must agree. For example, if both radiators are off and A still shows 22.5 °C while B reset to 5 °C, only B receives 22.5 °C. Both stay off and keep their presets. With heating on, an active room schedule takes priority and preserves the manual target. Installing the update alone leaves existing differences in place.
 
 Synchronization pauses as soon as a window opens and remains paused until restoration finishes. This lets each radiator return to its own settings.
 
@@ -230,7 +234,7 @@ An E1 may report a temperature and a preset in separate messages. The integratio
 
 Suppose both E1s were set to **23.5 °C** and use **5 °C** for Away.
 
-1. **Entering Away.** If a valve reports 5 °C before it reports Away, the integration waits up to 5 seconds before syncing that value or treating it as a manual schedule override. If the preset stays unchanged, a genuine dial change to 5 °C takes effect. A linked E1 with a pending Away command can take up to 30 seconds to confirm.
+1. **Entering Away.** If the minimum of 5 °C arrives before the Away preset, the integration waits up to 30 seconds before syncing it or treating it as a manual schedule override. For an Away target above the minimum, the usual wait is 5 seconds. A linked E1 can take up to 30 seconds to confirm a pending Away command.
 2. **Leaving Away.** Each E1 gets 5 seconds from its own confirmation of Manual or Auto to restore the previous target. If one returns to 23.5 °C and the other stays at 5 °C, only the second receives a correction. If both stay at 5 °C, each receives its own correction.
 3. **Other changes.** A new temperature chosen during the transition takes priority. In Manual, an active Home Assistant interval resumes immediately. The integration leaves an active built-in Schedule alone.
 

@@ -244,7 +244,9 @@ async def test_alarm_cancels_pending_frost_report(
         assert not entry.runtime_data.sync.waiting(CLIMATES[0])
         hass.states.async_set(alarm, "off")
         await _advance(hass, freezer, 31)
-        assert not _heating_writes(mqtt_mock)
+        assert _heating_writes(mqtt_mock) == [
+            (f"{TOPICS[0]}/set/occupied_heating_setpoint", "23.5")
+        ]
 
 
 @pytest.mark.parametrize("lost", ["unknown", "unavailable"])
