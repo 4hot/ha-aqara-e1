@@ -7,8 +7,8 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from math import isfinite
 
-from homeassistant.const import UnitOfTemperature
-from homeassistant.core import HomeAssistant, State, callback
+from homeassistant.const import EVENT_CALL_SERVICE, UnitOfTemperature
+from homeassistant.core import Context, Event, HomeAssistant, State, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
@@ -18,6 +18,7 @@ from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .const import DOMAIN
 from .discovery import mqtt_sibling
+from .switch_targets import async_targeted_switches, switch_command
 
 _LOGGER = logging.getLogger(__name__)
 _C = UnitOfTemperature.CELSIUS
@@ -144,7 +145,22 @@ async def async_disable_programs(
 
     changed = asyncio.Event()
     edited: set[str] = set()
+    manual_off: set[str] = set()
+    context = Context()
     restoring = False
+
+    async def requested(event: Event) -> None:
+        if event.context.id == context.id:
+            return
+        selected = await async_targeted_switches(hass, event, set(switches.values()))
+        # A repeated OFF may produce no state change. It agrees with the save,
+        # but must prevent a later rollback from enabling this program.
+        if event.data["service"] == "turn_off":
+            manual_off.update(selected)
+        else:
+            edited.update(selected)
+        if selected:
+            changed.set()
 
     @callback
     def observe(event) -> None:
@@ -172,10 +188,14 @@ async def async_disable_programs(
                         "turn_on" if enable else "turn_off",
                         target={"entity_id": [switches[name] for name in targets]},
                         blocking=True,
+                        context=context,
                     )
                 except (HomeAssistantError, TimeoutError) as err:
                     service_error = err
-                while not all(current(name) is enable for name in targets):
+                while not all(
+                    current(name) is enable or (enable and switches[name] in manual_off)
+                    for name in targets
+                ):
                     changed.clear()
                     await changed.wait()
         except TimeoutError:
@@ -198,6 +218,8 @@ async def async_disable_programs(
                 result[name] = "unchanged"
             elif state:
                 result[name] = "unconfirmed"
+            elif switch in manual_off:
+                result[name] = "changed"
             else:
                 retry.append(name)
         if not retry:
@@ -208,9 +230,15 @@ async def async_disable_programs(
             # Inspect each confirmation independently even on a group error.
             pass
         for name in retry:
-            result[name] = "restored" if current(name) is True else "restore_failed"
+            if switches[name] in manual_off:
+                result[name] = "changed"
+            else:
+                result[name] = "restored" if current(name) is True else "restore_failed"
 
     unsub = async_track_state_change_event(hass, list(switches.values()), observe)
+    cancel_request = hass.bus.async_listen(
+        EVENT_CALL_SERVICE, requested, event_filter=switch_command
+    )
     committed = False
     try:
         try:
@@ -228,6 +256,7 @@ async def async_disable_programs(
                 restoring = True
                 await restore()
     finally:
+        cancel_request()
         unsub()
 
 

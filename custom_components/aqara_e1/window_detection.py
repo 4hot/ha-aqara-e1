@@ -1,23 +1,19 @@
 """One-shot handoff of the built-in detector temporarily suppressed by contacts."""
 
 import asyncio
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 
-from homeassistant.auth.permissions.const import POLICY_CONTROL
 from homeassistant.components import mqtt, persistent_notification
 from homeassistant.const import (
-    ENTITY_MATCH_ALL,
     EVENT_CALL_SERVICE,
     EVENT_HOMEASSISTANT_STOP,
-    STATE_UNAVAILABLE,
 )
 from homeassistant.core import Context, Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
-from homeassistant.helpers import target
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.translation import async_get_translations
@@ -27,6 +23,7 @@ from homeassistant.util.hass_dict import HassKey
 from .const import CONF_WINDOWS, DOMAIN
 from .discovery import mqtt_sibling
 from .protection import CONF_PROTECTION, member_policy, protection_options
+from .switch_targets import async_targeted_switches, switch_command
 
 FIELD = "window_detection"
 _SEND_SECONDS = 5
@@ -35,54 +32,41 @@ _LATE_SECONDS = 60
 _PENDING = HassKey[dict[str, Callable[[], None]]](f"{DOMAIN}.detector_returns")
 
 
-@callback
-def switch_command(data: Mapping) -> bool:
-    """Generic homeassistant actions also dispatch the concrete switch service."""
-    return data["domain"] == "switch" and data["service"] in (
-        "turn_on",
-        "turn_off",
-        "toggle",
-    )
+@contextmanager
+def track_detector_edits(
+    hass: HomeAssistant, uids: set[str | None]
+) -> Iterator[set[str]]:
+    """Keep watching across the last flush, lock waits and snapshot removal."""
+    registry = er.async_get(hass)
+    edited: set[str] = set()
 
-
-async def async_targets_detector(hass: HomeAssistant, event: Event, name: str) -> bool:
-    """Match the switch service's selection even for an OFF with no state change."""
-    state = hass.states.get(name)
-    if (
-        not state
-        or state.state == STATE_UNAVAILABLE
-        or state.attributes.get("restored")
-    ):
-        return False
-
-    # CALL_SERVICE carries the original data, before HA normalized the targets.
-    data = cv.BASE_ENTITY_SCHEMA(dict(event.data["service_data"]))
-    selection = target.TargetSelection(data)
-    if data.get("entity_id") == ENTITY_MATCH_ALL:
-        # Core 2026.10 does not support exclude. Later versions apply it to all.
-        if "exclude" in data and name in target.async_extract_excluded_entity_ids(
-            hass, selection
-        ):
-            return False
-        # An all call is filtered per entity, unlike an explicit selection.
-        required = {name}
-    else:
-        selected = target.async_extract_referenced_entity_ids(hass, selection)
-        required = selected.referenced | selected.indirectly_referenced
-        if name not in required:
-            return False
-
-    # The event precedes the service's permission check. A rejected request
-    # must not cancel an otherwise valid handoff.
-    if user_id := event.context.user_id:
-        user = await hass.auth.async_get_user(user_id)
-        if user is None:
-            return False
-        if not user.is_admin:
-            return all(
-                user.permissions.check_entity(key, POLICY_CONTROL) for key in required
+    async def command(event: Event) -> None:
+        # A rename may occur while the room is unloading. Match the registry
+        # identity stored in the snapshot, not an old or reused entity_id.
+        candidates = {}
+        for uid in uids:
+            if not uid or not (
+                climate := registry.async_get_entity_id("climate", "mqtt", uid)
+            ):
+                continue
+            name = mqtt_sibling(
+                registry,
+                registry.async_get(climate),
+                "switch",
+                "switch_window_detection",
             )
-    return True
+            if name and (switch := registry.async_get(name)):
+                candidates[name] = switch.id
+        selected = await async_targeted_switches(hass, event, set(candidates))
+        edited.update(candidates[name] for name in selected)
+
+    unsubscribe = hass.bus.async_listen(
+        EVENT_CALL_SERVICE, command, event_filter=switch_command
+    )
+    try:
+        yield edited
+    finally:
+        unsubscribe()
 
 
 def _store(hass: HomeAssistant, key: str) -> Store:
@@ -285,7 +269,7 @@ def _watch_return(
         # A second OFF can express intent without changing the HA state.
         if event.context.id == context.id:
             return
-        if await async_targets_detector(hass, event, name):
+        if await async_targeted_switches(hass, event, {name}):
             stop()
 
     # Keep both deadlines relative to dispatch. No wait inside the room's
@@ -312,6 +296,7 @@ async def async_release_detector(
     climate: str,
     owns: Callable[[], bool],
     *,
+    edited: set[str],
     discard: bool = False,
 ) -> None:
     """Consume before writing. An offline valve or missing ACK requires manual review."""
@@ -342,6 +327,10 @@ async def async_release_detector(
 
     if not valid() or _live(hass, name) not in ("on", "off"):
         _warn(hass, issue, climate)
+        return
+    # An authorized OFF may leave the state unchanged while storage is busy.
+    # No await between this check and installing the acknowledgement listener.
+    if data["switch"] in edited:
         return
     if _live(hass, name) == "on":
         ir.async_delete_issue(hass, DOMAIN, issue)

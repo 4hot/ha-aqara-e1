@@ -20,13 +20,9 @@ from .discovery import mqtt_sibling
 from .guard import ValveGuard
 from .protection import member_policy, protection_options
 from .schedule import native_state
+from .switch_targets import async_targeted_switches, switch_command
 from .temperature import TemperatureFeed
-from .window_detection import (
-    FIELD,
-    WindowOverride,
-    async_targets_detector,
-    switch_command,
-)
+from .window_detection import FIELD, WindowOverride
 
 _LOGGER = logging.getLogger(__name__)
 _SWITCHES = ("child_lock", "window_detection", "valve_detection", "schedule")
@@ -161,21 +157,18 @@ class ValveRecovery:
         return True
 
     async def _requested(self, event) -> None:
-        """A direct HA switch command is intent only. Still require MQTT confirmation."""
-        detector = self._controls.get(FIELD)
-        if (
-            self.detector.active
-            and detector
-            and await async_targets_detector(self.hass, event, detector)
-        ):
+        """Track HA's selected switches. Remember a change only on MQTT confirmation."""
+        if not self._controls:
+            return
+        names = await async_targeted_switches(
+            self.hass, event, set(self._controls.values())
+        )
+        if not names:
+            return
+        if self.detector.active and self._controls.get(FIELD) in names:
             self.detector.edited(event.context)
             self._wake()
 
-        names = event.data["service_data"].get("entity_id")
-        if isinstance(names, str):
-            names = [names]
-        if not isinstance(names, (list, tuple)):
-            return
         if (
             (self._incident and not event.context.user_id)
             or not self._enabled
@@ -187,6 +180,7 @@ class ValveRecovery:
             if (
                 name not in names
                 or self.policy[field] != "remember"
+                or (field == "schedule" and self._owns_schedule())
                 or (field in self._attempts and not event.context.user_id)
             ):
                 continue

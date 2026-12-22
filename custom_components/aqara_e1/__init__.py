@@ -50,7 +50,12 @@ from .schedule import (
 )
 from .sync import RoomSync
 from .temperature import RoomTemperature, TemperatureFeed
-from .window_detection import async_release_detector, automatic, controls_detector
+from .window_detection import (
+    async_release_detector,
+    automatic,
+    controls_detector,
+    track_detector_edits,
+)
 from .windows import Ventilation
 
 _LOGGER = logging.getLogger(__name__)
@@ -434,7 +439,7 @@ class Room:
             self._cancel_deadline()
             self._cancel_deadline = None
 
-    async def async_release_removed(self) -> None:
+    async def async_release_removed(self, edited: set[str]) -> None:
         """Only release dropped members. Renaming or reordering keeps ownership."""
         members = {
             extra[CONF_UNIQUE_ID]
@@ -475,6 +480,7 @@ class Room:
                     uid,
                     valve.windows.climate,
                     still_owned,
+                    edited=edited,
                     discard=controls_detector(options, uid),
                 )
 
@@ -490,6 +496,7 @@ class Room:
                     extra,
                     extra[CONF_UNIQUE_ID],
                     self._contacts,
+                    edited=edited,
                     bindings=self._bindings,
                 )
 
@@ -721,26 +728,34 @@ async def async_unload_entry(hass: HomeAssistant, entry: E1Entry) -> bool:
     """Cancel listeners and timers while retaining active ventilation cycles."""
     if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         return False
-    entry.runtime_data._stop()
-    await entry.runtime_data.async_release_removed()
-    if entry.disabled_by is ConfigEntryDisabler.USER:
-        await async_disable_room(hass, entry, _members(entry))
+    room = entry.runtime_data
+    uids = {valve.recovery.detector.uid for valve in room.controllers.values()}
+    with track_detector_edits(hass, uids) as edited:
+        room._stop()
+        await room.async_release_removed(edited)
+        if entry.disabled_by is ConfigEntryDisabler.USER:
+            await async_disable_room(hass, entry, _members(entry), edited)
     return True
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: E1Entry) -> None:
     """HA already unloaded the room and discarded its runtime data."""
-    await asyncio.gather(
-        *(recovery_store(hass, key).async_remove() for key, _ in _members(entry)),
-        *(
-            async_release(
-                hass,
-                key,
-                controls,
-                controls.get(CONF_UNIQUE_ID, entry.unique_id),
-                entry.options.get(CONF_WINDOWS, []),
-                bindings=entry.options.get(CONF_INPUT_BINDINGS),
-            )
-            for key, controls in _members(entry)
-        ),
-    )
+    uids = {
+        member.get(CONF_UNIQUE_ID, entry.unique_id) for _, member in _members(entry)
+    }
+    with track_detector_edits(hass, uids) as edited:
+        await asyncio.gather(
+            *(recovery_store(hass, key).async_remove() for key, _ in _members(entry)),
+            *(
+                async_release(
+                    hass,
+                    key,
+                    controls,
+                    controls.get(CONF_UNIQUE_ID, entry.unique_id),
+                    entry.options.get(CONF_WINDOWS, []),
+                    edited=edited,
+                    bindings=entry.options.get(CONF_INPUT_BINDINGS),
+                )
+                for key, controls in _members(entry)
+            ),
+        )

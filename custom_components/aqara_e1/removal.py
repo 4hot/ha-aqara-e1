@@ -226,6 +226,7 @@ async def async_disable_room(
     hass: HomeAssistant,
     entry: ConfigEntry,
     members: Iterable[tuple[str, Mapping[str, str]]],
+    edited: set[str],
 ) -> None:
     """Wait for each stopped controller's last write before releasing its valve."""
     controllers = {v.key: v for v in entry.runtime_data.controllers.values()}
@@ -240,6 +241,7 @@ async def async_disable_room(
                 controls.get(CONF_UNIQUE_ID, entry.unique_id),
                 entry.options[CONF_WINDOWS],
                 disabling=entry,
+                edited=edited,
                 bindings=entry.options.get(CONF_INPUT_BINDINGS),
             )
 
@@ -255,6 +257,7 @@ async def async_release(
     uid: str | None,
     contacts: list[str],
     *,
+    edited: set[str],
     disabling: ConfigEntry | None = None,
     bindings: Mapping | None = None,
 ) -> None:
@@ -269,6 +272,7 @@ async def async_release(
         uid,
         climate,
         lambda: _devices(hass, uid, disabling) == (climate, source),
+        edited=edited,
     )
     saved = record = target = None
     confirmed = False
