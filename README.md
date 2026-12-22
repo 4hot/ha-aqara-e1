@@ -2,9 +2,9 @@
 
 # Aqara E1 for Home Assistant
 
-[English](#english) · [Русский](#русский) · [Release notes / Что нового в v0.5.11](releases/v0.5.11.md) · [MIT](LICENSE)
+[English](#english) · [Русский](#русский) · [Release notes / Что нового в v0.5.12](releases/v0.5.12.md) · [MIT](LICENSE)
 
-[v0.5.12-beta.9 · Pre-release](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.12-beta.9) · [Testing the beta branch / Тестирование ветки beta](RELEASING.md#beta)
+[v0.5.12 · Stable / Стабильная версия](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.12) · [t1, t2, t3 · Physical tests / Испытания](docs/physical-tests.md) · [Beta](RELEASING.md#beta)
 
 Control all the [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqtt.io/devices/SRTS-A01.html) valves in a room through Zigbee2MQTT. Use the temperature where you sit, pause heating when a window opens and set a weekly schedule.
 
@@ -14,7 +14,7 @@ Control all the [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqt
 
 ## English
 
-[Setup and troubleshooting](docs/guide.en.md) · [Weekly schedule](docs/images/heating-schedule.png) · [Release notes](releases/v0.5.11.md)
+[Setup and troubleshooting](docs/guide.en.md) · [Weekly schedule](docs/images/heating-schedule.png) · [Release notes](releases/v0.5.12.md)
 
 | In your room | What the integration does |
 | --- | --- |
@@ -25,7 +25,7 @@ Control all the [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqt
 | Different hours each day | Schedules only the intervals you choose. Outside them, each E1 returns to its last manual setting. |
 | Dashboard | Finds related entities when you select a thermostat. The card controls presets, child lock, valve detection and the room schedule. |
 
-**Testing v0.5.12-beta.9?** The downloads below are for stable v0.5.11. See [beta installation](docs/guide.en.md#upgrades), [the five-step wizard](docs/guide.en.md#set-up-a-room), [individual protection rules](docs/guide.en.md#protection-and-recovery) and [all card icons](docs/guide.en.md#controls-and-indicators). Tap the wrench to check what needs attention [after a battery change](docs/guide.en.md#after-a-battery-change). Calibration requires confirmation.
+**New in v0.5.12.** Manage the whole room in one editor. See [upgrade instructions](docs/guide.en.md#upgrades), [the five-step wizard](docs/guide.en.md#set-up-a-room), [individual protection rules](docs/guide.en.md#protection-and-recovery) and [all card icons](docs/guide.en.md#controls-and-indicators). Tap the wrench to check what needs attention [after a battery change](docs/guide.en.md#after-a-battery-change). Calibration requires confirmation.
 
 ### Installation
 
@@ -45,7 +45,7 @@ Pair the E1s with Zigbee2MQTT and enable MQTT discovery. Each thermostat needs i
 2. If the project is missing, open **⋮ → Custom repositories**. Enter `https://github.com/4hot/ha-aqara-e1`, choose **Integration** and select **Add**.
 3. Open **Aqara E1**, select **Download**, confirm the version and restart Home Assistant.
 
-**Manual installation.** Extract [`aqara-e1-0.5.11.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.11/aqara-e1-0.5.11.zip) into `/config/`. Check for `/config/custom_components/aqara_e1/manifest.json` and restart Home Assistant.
+**Manual installation.** Extract [`aqara-e1-0.5.12.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.12/aqara-e1-0.5.12.zip) into `/config/`. Check for `/config/custom_components/aqara_e1/manifest.json` and restart Home Assistant.
 
 **Set up a room.** Disable older automations that send the same commands. Open **Settings → Devices & services → Add integration → Aqara E1**. Select the thermostats, temperature sensors and optional window sensors for one room. Add **Aqara E1 Thermostat** to your dashboard. The card registers automatically. The interface supports English, Russian and Ukrainian.
 
@@ -70,7 +70,7 @@ Opening a window needs no confirmation. The red window and purple calendar show 
 
 ## Русский
 
-[Настройка и диагностика](docs/guide.ru.md) · [Редактор графика](docs/images/heating-schedule-ru.png) · [Что нового](releases/v0.5.11.md)
+[Настройка и диагностика](docs/guide.ru.md) · [Редактор графика](docs/images/heating-schedule-ru.png) · [Что нового](releases/v0.5.12.md)
 
 ![Две термоголовки в гостиной. Задано 21 °C, в комнате 20,5 °C.](docs/images/linked-thermostats-ru.png)
 
@@ -83,7 +83,7 @@ Opening a window needs no confirmation. The red window and purple calendar show 
 | Разные планы на каждый день | Поддерживает заданную температуру только в выбранные часы. В остальное время каждая E1 возвращается к своей ручной настройке. |
 | Панель управления | Карточка сама находит связанные сущности. На ней можно менять режим, управлять блокировкой, проверкой клапана и графиком комнаты. |
 
-**Тестируете v0.5.12-beta.9?** Ссылки ниже ведут на стабильную v0.5.11. В руководстве описаны [установка беты](docs/guide.ru.md#обновление), [пять шагов мастера](docs/guide.ru.md#настройка-комнаты), [защита каждой E1](docs/guide.ru.md#защита-и-восстановление) и [все значки карточки](docs/guide.ru.md#карточка-термостата). [После замены батареек](docs/guide.ru.md#после-замены-батареек) нажмите на ключ и проверьте, нужна ли калибровка. Запуск требует подтверждения.
+**Новое в v0.5.12.** Все настройки комнаты собраны в одном окне. В руководстве описаны [обновление](docs/guide.ru.md#обновление), [пять шагов мастера](docs/guide.ru.md#настройка-комнаты), [защита каждой E1](docs/guide.ru.md#защита-и-восстановление) и [все значки карточки](docs/guide.ru.md#карточка-термостата). [После замены батареек](docs/guide.ru.md#после-замены-батареек) нажмите на ключ и проверьте, нужна ли калибровка. Запуск требует подтверждения.
 
 ### Установка
 
@@ -103,7 +103,7 @@ Opening a window needs no confirmation. The red window and purple calendar show 
 2. Если проект не найден, откройте **⋮ → Пользовательские репозитории** (Custom repositories). Вставьте `https://github.com/4hot/ha-aqara-e1`, выберите **Интеграция** и нажмите **Добавить**.
 3. Откройте **Aqara E1**, нажмите **Скачать**, подтвердите версию и перезапустите Home Assistant.
 
-**Ручная установка.** Распакуйте [`aqara-e1-0.5.11.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.11/aqara-e1-0.5.11.zip) в `/config/`. Проверьте путь `/config/custom_components/aqara_e1/manifest.json` и перезапустите Home Assistant.
+**Ручная установка.** Распакуйте [`aqara-e1-0.5.12.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.12/aqara-e1-0.5.12.zip) в `/config/`. Проверьте путь `/config/custom_components/aqara_e1/manifest.json` и перезапустите Home Assistant.
 
 **Настройка комнаты.** Отключите старые автоматизации, которые отправляют те же команды. Откройте **Настройки → Устройства и службы → Добавить интеграцию → Aqara E1**. Выберите термостаты, датчики температуры и при необходимости датчики окон одной комнаты. Добавьте на панель карточку **Aqara E1 Thermostat**. Она регистрируется автоматически. Интерфейс поддерживает русский, украинский и английский языки.
 

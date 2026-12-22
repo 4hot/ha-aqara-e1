@@ -2,7 +2,7 @@
 
 # Aqara E1 for Home Assistant
 
-**User guide · v0.5.12-beta.9** · [MIT license](../LICENSE)
+**User guide · v0.5.12** · [MIT license](../LICENSE)
 
 Control one or more [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqtt.io/devices/SRTS-A01.html) devices through Zigbee2MQTT. Create one integration entry per room. Its thermostats share temperature sensors, window contacts and a weekly heating schedule. You can also link their target temperatures, heating modes or both. The setup wizard handles this without YAML or separate automations.
 
@@ -25,7 +25,7 @@ Control one or more [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee
 
 ## Installation
 
-**Stable or beta?** The direct ZIP links below install **v0.5.11**. The five-section room editor and recovery controls in this guide are in **[v0.5.12-beta.9](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.12-beta.9)**. To try them, follow [Upgrades](#upgrades). Both versions use the same integration entry.
+**Stable v0.5.12** includes the five-section editor, individual recovery rules and the card menu. See [Upgrades](#upgrades) to move from an older release or a beta. [Physical tests on t1, t2 and t3](physical-tests.md#english)
 
 Use Home Assistant Core **2026.10.4 or later**. Set up MQTT and Zigbee2MQTT, pair each E1 and check that Home Assistant has discovered it. Enable these MQTT entities for each thermostat.
 
@@ -62,7 +62,7 @@ On Home Assistant 2026.10 starting at 2026.10.4, use HACS.
 
 ### Manual installation
 
-1. Download [`aqara-e1-0.5.11.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.11/aqara-e1-0.5.11.zip) from **Releases**. To build it yourself, run `python3 scripts/build.py` from the project root. The build extracts the Home Assistant icons from `assets` and writes the ZIP to `dist/`.
+1. Download [`aqara-e1-0.5.12.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.12/aqara-e1-0.5.12.zip) from **Releases**. To build it yourself, run `python3 scripts/build.py` from the project root. The build extracts the Home Assistant icons from `assets` and writes the ZIP to `dist/`.
 2. Extract the ZIP into your Home Assistant configuration directory. Check that the manifest is at `/config/custom_components/aqara_e1/manifest.json` if your configuration directory is `/config/`.
 3. Restart Home Assistant and [set up a room](#set-up-a-room).
 
@@ -104,7 +104,7 @@ Open **Settings → Devices & services → Aqara E1**, choose the gear beside th
 
 You can also open individual sections from the configuration dialog. Wait for ventilation to finish before changing membership. Check the [removal procedure](#combine-or-remove-thermostats) before disconnecting a device.
 
-The integration records temperature and window sensor identities in the Home Assistant registry. A registered sensor keeps its place after a rename, even while the room is disabled. Select replacements again. Check sensors outside the registry by name and review any devices replaced before the first run of beta.3 or later. Confirm removal of missing inputs only after checking the list. Removing the last window sensor can resume heating immediately.
+The integration records temperature and window sensor identities in the Home Assistant registry. A registered sensor keeps its place after a rename, even while the room is disabled. Select replacements again. Check sensors outside the registry by name and review any devices replaced before the integration first recorded their identities. Confirm removal of missing inputs only after checking the list. Removing the last window sensor can resume heating immediately.
 
 ## Protection and recovery
 
@@ -270,9 +270,9 @@ Enabling synchronization leaves existing targets and modes in place. The integra
 
 **Calibration, restarts and valve alarms.** Enable the optional diagnostic entities for each E1 in Home Assistant. During setup (`setup=on`), incomplete calibration (`calibrated=off`) or a valve alarm (`valve_alarm=on`), the affected E1 pauses its schedule and stops sending and receiving room changes. Other E1s continue working. The integration discards pending sync commands. The pause ends 30 seconds after the last warning clears, the calibration button is pressed in Home Assistant or `power_outage_count` changes. If an alarm persists, check the valve and thermostat.
 
-**Sudden drop to 5 °C (beta.5).** The integration waits 30 seconds before sharing a new minimum target with other E1s. If the E1 also reports Off during this time, both changes stay local. Switching off at an established minimum still syncs. A fault reported after 30 seconds may arrive too late to prevent the change from spreading.
+**Sudden drop to 5 °C.** The integration waits 30 seconds before sharing a new minimum target with other E1s. If the E1 also reports Off during this time, both changes stay local. Switching off at an established minimum still syncs. A fault reported after 30 seconds may arrive too late to prevent the change from spreading.
 
-**Recovery (beta.5).** With target synchronization enabled, an E1 still at the minimum in Manual after the fault pause can recover its target from a healthy E1. If several healthy E1s are available, their targets must agree. For example, if both radiators are off and A still shows 22.5 °C while B reset to 5 °C, only B receives 22.5 °C. Both stay off and keep their presets. With heating on, an active room schedule takes priority and preserves the manual target. Installing the update alone leaves existing differences in place.
+**Recovery.** With target synchronization enabled, an E1 still at the minimum in Manual after the fault pause can recover its target from a healthy E1. If several healthy E1s are available, their targets must agree. For example, if both radiators are off and A still shows 22.5 °C while B reset to 5 °C, only B receives 22.5 °C. Both stay off and keep their presets. With heating on, an active room schedule takes priority and preserves the manual target. Installing the update alone leaves existing differences in place.
 
 Synchronization pauses as soon as a window opens and remains paused until restoration finishes. This lets each radiator return to its own settings.
 
@@ -372,13 +372,13 @@ If you leave the room disabled, check that each E1 uses `internal` or has anothe
 
 ## Upgrades
 
-**Testing beta.9.** Back up Home Assistant and check the current switches on each E1 before updating. In HACS, open **Aqara E1 → Redownload** and choose **v0.5.12-beta.9** if offered. For manual testing, extract the installation ZIP attached to the [pre-release](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.12-beta.9) into your configuration directory. Restart Home Assistant, refresh the dashboard or reopen the app, then review the five sections in each existing room. Check the reported settings before relying on recovery, particularly [Window detection](#protection-and-recovery) if external contacts were already configured. To roll back the configuration and software together, restore the backup.
+**Before upgrading.** Back up Home Assistant and check the switches on each E1. After updating, refresh the dashboard or reopen the app. Open the five sections of each room and check the reported settings. With external contacts, [Automatic](#protection-and-recovery) disables built-in Window detection in existing rooms too. Check which settings were learned before relying on recovery. Restore the backup if you need to roll back both configuration and software.
 
-**Stable installation.** To upgrade from **0.1.0–0.5.10** to **0.5.11**, use the method that manages your current installation.
+**Installing v0.5.12.** Use the same installation method as before. If you have a beta installed, explicitly select the stable **v0.5.12** release. Keep your existing rooms.
 
 - **Marketplace**. Open **Settings → Updates** and install the Aqara E1 update.
 - **HACS**. On earlier Home Assistant versions, install the update in HACS.
-- **Manual**. Extract [`aqara-e1-0.5.11.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.11/aqara-e1-0.5.11.zip) into your Home Assistant configuration directory, replacing the integration files.
+- **Manual**. Extract [`aqara-e1-0.5.12.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.12/aqara-e1-0.5.12.zip) into your Home Assistant configuration directory, replacing the integration files.
 
 Check that `custom_components/aqara_e1/` contains `away.py`, `removal.py`, `switch.py`, `frontend/card.js`, `frontend/editor.js` and all three language files under `translations/`. Restart Home Assistant and refresh the dashboard with **Ctrl+F5**.
 

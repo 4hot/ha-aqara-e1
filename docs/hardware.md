@@ -2,7 +2,11 @@
 
 ## English
 
-**Version scope.** The installed **beta.7** card received a visual check of the wrench menu. The tests below cover beta.8. Physical verification of **v0.5.12-beta.9** is pending.
+### 22 December 2026 · v0.5.12 release validation
+
+[Physical results for t1, t2 and t3](physical-tests.md#english) cover the beta.9 code shipped in v0.5.12. Only the manifest version differs inside the installation ZIP. Both directions passed all 42 synchronization steps across four configurations on Core 2026.12.3. We observed no Window detection warning in 17 polls across two simultaneous handoffs. The report includes the timing, limitations and the recovery of t1 after a real window contact closed.
+
+The wrench menu also received a visual check on beta.7. The earlier results below describe their respective builds.
 
 ### 22 December 2026 · v0.5.12-beta.8 on three physical E1s
 
@@ -75,7 +79,11 @@ The check used existing records and sent no commands. [The v0.5.9 regression tes
 
 ## Русский
 
-**Границы проверки.** После установки **beta.7** пользователь визуально проверил меню ключа. Ниже приведены результаты beta.8. Проверка **v0.5.12-beta.9** на физических термоголовках ещё предстоит.
+### 22 декабря 2026 года · проверка перед выпуском v0.5.12
+
+[Испытания на t1, t2 и t3](physical-tests.md#русский) проводили на beta.9. В установочном ZIP стабильной v0.5.12 отличается только версия в манифесте. На Core 2026.12.3 прошли все 42 шага двусторонней синхронизации при четырёх сочетаниях настроек. При двух одновременных возвратах Window detection за 17 опросов предупреждений не обнаружили. В отчёте приведены измерения, ограничения проверки и результат возобновления обогрева t1 после закрытия внешнего контакта.
+
+На beta.7 также визуально проверили меню ключа. Ниже приведены результаты для предыдущих сборок.
 
 ### 22 декабря 2026 года · v0.5.12-beta.8 на трёх физических E1
 
