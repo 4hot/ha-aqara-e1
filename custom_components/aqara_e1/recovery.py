@@ -21,6 +21,7 @@ from .guard import ValveGuard
 from .protection import member_policy, protection_options
 from .schedule import native_state
 from .temperature import TemperatureFeed
+from .window_detection import FIELD, WindowOverride
 
 _LOGGER = logging.getLogger(__name__)
 _SWITCHES = ("child_lock", "window_detection", "valve_detection", "schedule")
@@ -56,6 +57,7 @@ class ValveRecovery:
         self._uid = uid
         self._online = online
         self._store = recovery_store(hass, key)
+        self.detector = WindowOverride(hass, key, uid, entry)
         self._id = f"{DOMAIN}_recovery_{key}"
         self._options = protection_options(entry.options)
         self._enabled = self._options["enabled"]
@@ -86,6 +88,7 @@ class ValveRecovery:
         """A renamed member keeps its own settings. A replacement inherits none."""
         if not self._enabled:
             return
+        await self.detector.async_load()
         data = await self._store.async_load()
         if isinstance(data, dict) and self._uid and data.get("uid") == self._uid:
             self._memory = {
@@ -160,17 +163,24 @@ class ValveRecovery:
     @callback
     def _requested(self, event) -> None:
         """A direct HA switch command is intent only. Still require MQTT confirmation."""
+        names = event.data["service_data"].get("entity_id")
+        if isinstance(names, str):
+            names = [names]
+        if not isinstance(names, (list, tuple)):
+            return
+        if self._controls.get(FIELD) in names and event.data["service"] in (
+            "turn_on",
+            "turn_off",
+            "toggle",
+        ):
+            self.detector.edited(event.context)
+            self._wake()
         if (
             (self._incident and not event.context.user_id)
             or not self._enabled
             or not self._live()
             or self._guard.active
         ):
-            return
-        names = event.data["service_data"].get("entity_id")
-        if isinstance(names, str):
-            names = [names]
-        if not isinstance(names, (list, tuple)):
             return
         for field, name in self._controls.items():
             if (
@@ -195,6 +205,8 @@ class ValveRecovery:
     def _reported(self, event) -> None:
         old = event.data.get("old_state")
         new = event.data.get("new_state")
+        if self._controls.get(FIELD) == event.data["entity_id"]:
+            self.detector.observe(event.data["entity_id"], report=True)
         # Rediscovery may replay firmware defaults, even if the climate
         # never reported unavailable. Keep the last known good memory.
         if (
@@ -220,6 +232,7 @@ class ValveRecovery:
 
     def arm(self) -> None:
         """Discard tentative edits as soon as a reset is detected."""
+        self.detector.cancel()
         if self._enabled:
             self._edits.clear()
             self._requests.clear()
@@ -385,11 +398,23 @@ class ValveRecovery:
                     continue
                 domain, service, data = "switch", f"turn_{target}", {}
             self._issued.add(field)
+            context = (
+                self.detector.request(name)
+                if field == FIELD and self.detector.active
+                else None
+            )
             try:
                 await self.hass.services.async_call(
-                    domain, service, data, target={"entity_id": name}, blocking=True
+                    domain,
+                    service,
+                    data,
+                    target={"entity_id": name},
+                    blocking=True,
+                    context=context,
                 )
             except (HomeAssistantError, TimeoutError) as err:
+                if field == FIELD:
+                    self.detector.cancel()
                 _LOGGER.warning(
                     "E1 recovery of %s failed (%s)", field, type(err).__name__
                 )
@@ -433,6 +458,9 @@ class ValveRecovery:
         if not self._enabled:
             return True
         self.availability_changed()
+        if name := self._controls.get(FIELD):
+            self.detector.observe(name)
+        await self.detector.async_flush()
         if not self._available:
             # Fresh discovery may expose a verified selector and number before
             # the climate gets its first report. Preserve normal feed startup.

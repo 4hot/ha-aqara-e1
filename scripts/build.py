@@ -52,24 +52,33 @@ def write_file(archive: ZipFile, name: str, data: bytes) -> None:
     archive.writestr(member, data, compress_type=ZIP_DEFLATED)
 
 
+def _brand_png(artwork: Path, width: int, height: int) -> bytes:
+    """Extract a PNG and reject an accidental icon/logo or resolution swap."""
+    image = ElementTree.parse(artwork).find("{http://www.w3.org/2000/svg}image")
+    if image is None:
+        raise ValueError(f"No embedded image in {artwork}")
+    uri = image.attrib["{http://www.w3.org/1999/xlink}href"]
+    raw = b64decode(uri.removeprefix("data:image/png;base64,"), validate=True)
+    if (
+        len(raw) < 24
+        or not raw.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+        or unpack(">II", raw[16:24]) != (width, height)
+    ):
+        raise ValueError(f"Expected a {width}x{height} PNG in {artwork}")
+    return raw
+
+
 def build_brand() -> None:
-    """Extract the original PNGs from the self-contained repository artwork."""
+    """Package square icons and landscape logos at both HA resolutions."""
     brand = COMPONENT / "brand"
     brand.mkdir(exist_ok=True)
-    for suffix, size in (("", 256), ("@2x", 512)):
-        artwork = ROOT / "assets" / f"aqara-e1{suffix}.svg"
-        image = ElementTree.parse(artwork).find("{http://www.w3.org/2000/svg}image")
-        if image is None:
-            raise ValueError(f"No embedded image in {artwork}")
-        uri = image.attrib["{http://www.w3.org/1999/xlink}href"]
-        raw = b64decode(uri.removeprefix("data:image/png;base64,"), validate=True)
-        if not raw.startswith(b"\x89PNG\r\n\x1a\n") or unpack(">II", raw[16:24]) != (
-            size,
-            size,
+    for suffix, scale in (("", 1), ("@2x", 2)):
+        for name, source, width, height in (
+            ("icon", "aqara-e1", 256, 256),
+            ("logo", "aqara-e1-logo", 480, 144),
         ):
-            raise ValueError(f"Expected a {size}px PNG in {artwork}")
-        # HA's high-DPI logo lookup does not fall back to icon@2x.png.
-        for name in ("icon", "logo"):
+            artwork = ROOT / "assets" / f"{source}{suffix}.svg"
+            raw = _brand_png(artwork, width * scale, height * scale)
             (brand / f"{name}{suffix}.png").write_bytes(raw)
 
 

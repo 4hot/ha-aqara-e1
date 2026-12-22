@@ -65,7 +65,16 @@ async def test_card_calibrate_one_valve_only(
 
 
 @pytest.mark.parametrize(
-    "case", ["alarm", "recovered", "unavailable", "removed", "notify", "indicator"]
+    "case",
+    [
+        "alarm",
+        "unlinked_alarm",
+        "recovered",
+        "unavailable",
+        "removed",
+        "notify",
+        "indicator",
+    ],
 )
 async def test_stale_confirmation_blocked(
     hass, hass_ws_client, mqtt_mock, entity_registry, case
@@ -83,6 +92,8 @@ async def test_stale_confirmation_blocked(
         rev = member["calibration_revision"]
         if case == "alarm":
             await _status(hass, diagnostics, setup=True, alarm=True)
+        elif case == "unlinked_alarm":
+            entity_registry.async_remove(diagnostics["valve_alarm"])
         elif case == "recovered":
             await _status(hass, diagnostics, setup=False)
         elif case == "unavailable":
@@ -98,5 +109,56 @@ async def test_stale_confirmation_blocked(
         mqtt_mock.async_publish.reset_mock()
         assert not (await request(ws, entry, 0, rev))["success"]
         assert not _commands(mqtt_mock)
+    finally:
+        assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize(
+    ("value", "attributes", "allowed"),
+    [
+        ("off", {"restored": True}, False),
+        ("off", {"assumed_state": True}, False),
+        ("off", {}, True),
+        ("on", {}, False),
+        ("unavailable", {}, False),
+        ("unknown", {}, False),
+        (None, {}, False),
+    ],
+)
+async def test_alarm_before_confirm(
+    hass, hass_ws_client, mqtt_mock, entity_registry, value, attributes, allowed
+):
+    """Check both the card permission and a direct request with a previous revision."""
+    entry = await _setup_room(hass, mqtt_mock)
+    try:
+        ws = await hass_ws_client()
+        await _button(hass, 0)
+        diagnostics = _diagnostics(hass, entity_registry, 0)
+        await _status(hass, diagnostics, setup=True)
+        rev = _members(hass, entity_registry, entry)[CLIMATES[0]][
+            "calibration_revision"
+        ]
+        alarm = diagnostics["valve_alarm"]
+        if value is None:
+            hass.states.async_remove(alarm)
+        else:
+            hass.states.async_set(alarm, value, attributes)
+        await hass.async_block_till_done()
+        current = _members(hass, entity_registry, entry)[CLIMATES[0]]
+        assert ("calibration_revision" in current) is allowed
+        mqtt_mock.async_publish.reset_mock()
+        response = await request(ws, entry, 0, rev)
+        await hass.async_block_till_done()
+        assert response["success"] is allowed
+        assert _commands(mqtt_mock) == (
+            [(f"{TOPICS[0]}/set/calibrate", "START", 0, False)] if allowed else []
+        )
+        if value == "off" and not allowed:
+            hass.states.async_set(alarm, "off")
+            await hass.async_block_till_done()
+            assert _members(hass, entity_registry, entry)[CLIMATES[0]].get(
+                "calibration_revision"
+            )
+            assert not _commands(mqtt_mock)
     finally:
         assert await hass.config_entries.async_unload(entry.entry_id)

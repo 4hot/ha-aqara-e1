@@ -2,7 +2,7 @@
 
 # Aqara E1 for Home Assistant
 
-**User guide · Version 0.5.11** · [MIT license](../LICENSE)
+**User guide · v0.5.12-beta.8** · [MIT license](../LICENSE)
 
 Control one or more [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqtt.io/devices/SRTS-A01.html) devices through Zigbee2MQTT. Create one integration entry per room. Its thermostats share temperature sensors, window contacts and a weekly heating schedule. You can also link their target temperatures, heating modes or both. The setup wizard handles this without YAML or separate automations.
 
@@ -14,6 +14,7 @@ Control one or more [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee
 
 - [Marketplace](#install-with-marketplace) · [HACS](#install-with-hacs) · [Manual installation](#manual-installation)
 - [Set up a room](#set-up-a-room) · [Change room settings](#change-room-settings)
+- [Protection and recovery](#protection-and-recovery) · [Wrench menu](#wrench-menu) · [After a battery change](#after-a-battery-change)
 - [Thermostat card](#thermostat-card) · [Choosing Away or Auto](#choosing-away-or-auto) · [Calendar colors](#calendar-colors)
 - [Weekly heating schedule](#weekly-heating-schedule) · [Wednesday example](#wednesday-example)
 - [Thermostat synchronization](#thermostat-synchronization) · [Returning from Away](#returning-from-away)
@@ -24,6 +25,8 @@ Control one or more [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee
 
 ## Installation
 
+**Stable or beta?** The direct ZIP links below install **v0.5.11**. The five-section room editor and recovery controls in this guide are in **[v0.5.12-beta.8](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.12-beta.8)**. To try them, follow [Upgrades](#upgrades). Both versions use the same integration entry.
+
 Use Home Assistant Core **2026.10.4 or later**. Set up MQTT and Zigbee2MQTT, pair each E1 and check that Home Assistant has discovered it. Enable these MQTT entities for each thermostat.
 
 | Entity | Purpose |
@@ -32,6 +35,8 @@ Use Home Assistant Core **2026.10.4 or later**. Set up MQTT and Zigbee2MQTT, pai
 | **Sensor** (`select`) | Selects the `external` or `internal` temperature sensor |
 | **External temperature input** (`number`) | Receives the room temperature |
 | **Schedule** (`switch`) | Required for the Home Assistant room schedule. Keep the entity enabled and its switch **off** |
+
+For the full set of card controls and recovery checks, enable the MQTT switches `child_lock`, `valve_detection` and `window_detection`, the battery reading, the `setup`, `calibrated`, `valve_alarm` and `power_outage_count` diagnostics and the calibration button where available. Check the entities on **each** E1. Missing diagnostics limit which faults the integration can detect.
 
 Choose one installation method. The integration includes the dashboard card and schedule editor. If you already have this room set up, keep the existing entry and follow [Upgrades](#upgrades).
 
@@ -65,14 +70,15 @@ On Home Assistant 2026.10 starting at 2026.10.4, use HACS.
 
 Close the windows and let any existing ventilation cycle finish. Disable old automations that send temperature readings to these thermostats or control them when windows open. If one automation manages several radiators, move the whole group together.
 
-Go to **Settings → Devices & services → Add integration → Aqara E1**. The wizard uses the language of your Home Assistant profile. English, Russian and Ukrainian are available.
+As an administrator, go to **Settings → Devices & services → Add integration → Aqara E1**. Choose **Open the five-step room wizard**. The interface follows your profile language and supports English, Russian and Ukrainian.
 
-1. **Select thermostats**. Select all the E1s in this room at once. The first is the primary thermostat. Enable either or both [synchronization options](#thermostat-synchronization) if needed.
-2. **Temperature**. Select the room sensors, choose averaging or ordered backups, then set the delay before switching to the built-in sensor.
-3. **Ventilation**. Choose the window contacts, action and delays. Select **Save room**.
-4. **Heating schedule**. Select **Open the weekly schedule editor** or finish setup with the schedule off. You can come back to this step later.
+1. **Thermostats**. Select all E1s for this room. The first is the primary thermostat. With two or more, choose whether to [sync the target and heating mode](#thermostat-synchronization) independently.
+2. **Temperature**. Add at least one external sensor. Choose **Average** or **Backup**. Drag the primary sensor to the top or use **Move up** and **Move down**. Set the fallback delay.
+3. **Ventilation**. Add the window contacts and choose what happens when a window stays open. Skip the contacts to leave ventilation off.
+4. **Heating schedule**. Leave it off or [add weekly intervals](#weekly-heating-schedule). Before enabling it, check that each new E1 reports its built-in **Schedule** as **off**.
+5. **Protection and recovery**. Review the [rules for each E1](#protection-and-recovery), then select **Create room**.
 
-Use a separate entry for each room. An E1 can belong to only one entry at a time.
+**Back** and **Next** keep a draft. If you stop setup, you can keep editing or discard it. Create one entry per room. An E1 can belong to only one room. When you use the basic form instead, **Save room** on step 3 creates the entry. Step 4 links to the schedule. You can open the full editor later from the room settings.
 
 | Setting | Options | Default |
 | --- | --- | --- |
@@ -90,16 +96,44 @@ Before using **Set Away preset**, check `away_preset_temperature` on each E1's d
 
 ### Change room settings
 
-The first time beta.3 loads a room, it records the Home Assistant registry identities of its temperature and window sensors. Renaming a registered sensor keeps its place in the list even while the room is disabled. Select replacement devices again. Removing a missing sensor requires confirmation. Removing the last window contact can resume heating immediately. Sensors outside the Home Assistant entity registry are matched by entity name only. Check the selection if you replaced devices before the first run of beta.3.
+Open **Settings → Devices & services → Aqara E1**, choose the gear beside the room and select **Open all five sections in one window**. The title lists the thermostat names. If you gave the room a name, it appears first.
 
-Open **Settings → Devices & services → Aqara E1** and select the gear next to the room. The entry title includes all thermostat names, for example **Living room · A + B**. A custom room name stays at the beginning.
+- Use the section list or **All sections** on a narrow screen. **Back** and **Next** keep changes as you move between sections. The primary E1 stays in place. You can add or remove other E1s.
+- **Save** applies the whole draft and keeps the editor open. When you close with edits pending, choose **Save and close**, **Keep editing** or **Discard and exit**. To revert to the saved settings, use **Reload** and confirm discarding your draft.
+- If someone else saved first, reload and reapply your edits. If the editor reports that it saved the settings but the room is unavailable, check the existing entry and reload. Creating another room could duplicate the setup.
 
-| Room settings | What you can change |
-| --- | --- |
-| **Select thermostats** | Edit **Additional thermostats** and the two synchronization options. The primary thermostat stays in the room |
-| **Temperature** | Change the sensors and the fallback delay |
-| **Ventilation** | Change the window contacts, action and delays |
-| **Heating schedule** | Select **Open the weekly schedule editor**. Editing requires a Home Assistant administrator account |
+You can also open individual sections from the configuration dialog. Wait for ventilation to finish before changing membership. Check the [removal procedure](#combine-or-remove-thermostats) before disconnecting a device.
+
+The integration records temperature and window sensor identities in the Home Assistant registry. A registered sensor keeps its place after a rename, even while the room is disabled. Select replacements again. Check sensors outside the registry by name and review any devices replaced before the first run of beta.3 or later. Confirm removal of missing inputs only after checking the list. Removing the last window sensor can resume heating immediately.
+
+## Protection and recovery
+
+![Per-thermostat rules and recovery controls in the room editor.](images/room-protection.png)
+
+**Restore settings** is on by default. Select an E1 by name. **Apply these rules to all thermostats** copies the choices below. Each E1 keeps its own remembered values. For example, with **Remember** selected, one radiator can stay locked and another unlocked. Save the room to apply changes.
+
+| Setting | Default | Other choices and consequences |
+| --- | --- | --- |
+| Child lock | Remember | Always on, Always off or Do not control. A fixed rule disables the lock button on the card. |
+| Window detection | Automatic | Turns off the E1’s built-in detector when the room has window contacts. Remember, Always on, Always off and Do not control are available. With both detectors active the E1 may also react to a draft. |
+| Valve detection | Remember | Always on, Always off or Do not control. A fixed rule disables this switch on the card. The valve alarm is a separate diagnostic. |
+| Temperature sensor | Automatic | Uses the room calculation and timed fallback. Always internal stops the external feed. Always external prevents automatic fallback if readings fail. Do not control leaves both sensor selection and temperature delivery to you. |
+| Built-in schedule | Automatic | Keeps the native program off while the room schedule runs. Always off also applies outside that period. Remember learns the switch while the room schedule is off. Do not control skips automatic repair of this switch. Check for competing schedules. |
+| Calibration | Ask before starting | Notify only leaves calibration to you. Indicator only shows the fault on the card without a calibration notification. Neither option offers a start button. |
+
+**Remember** stores a confirmed on/off value for that E1. A direct Home Assistant switch change needs a matching report. Other changes must remain stable through the observation period. An unconfirmed setting or one already lost before first use cannot be restored. **Do not control** leaves that setting outside recovery. Turning **Restore settings** off for the room stops automatic repairs. The ordinary room temperature logic and fault monitoring continue.
+
+**Returning control of Window detection.** With **Automatic** and external contacts, beta.8 can restore the built-in detector on an existing or new E1. It must first see a live **on**, send **off** and receive confirmation from the same E1. If you disable or delete the room, remove that E1 or the last window sensor, turn off recovery or select **Do not control**, the integration tries once to restore **on**. If the device is unavailable or the return is unconfirmed, check **Settings → System → Repairs** and verify Window detection manually.
+
+An E1 already reporting **off** at upgrade stays off. The integration does not infer a previous value from missing data or transfer it to a replacement. A manual change through Home Assistant or an explicit new rule takes precedence. Removal does not turn on child lock, valve detection or the built-in Schedule.
+
+**Retries and notifications** applies to the whole room. The default wait after reconnection is **30 seconds** (15–120). Each affected setting has an initial attempt and **3 retries** (1–5) at **10-second** intervals (5–60). Home Assistant error notifications start on and success notifications start off. These controls are independent of the sensor fallback delay in minutes. Calibration never runs as a retry.
+
+### After a battery change
+
+1. Check that the E1 is securely mounted and wait for fresh reports. Open the wrench menu for the affected radiator. A valve alarm needs inspection before calibration.
+2. If calibration is required, follow the [wrench menu](#wrench-menu) instructions. Leave the motor undisturbed and wait for `setup=off`, `calibrated=on` and a clear valve alarm.
+3. Wait for recovery to finish. Check lock, valve detection, window detection, sensor selection and built-in Schedule against this E1’s rules. Verify the heating mode and target separately. For a red wrench, read the reason, check the affected MQTT entities and correct the fault before trying again.
 
 ## Thermostat card
 
@@ -125,17 +159,29 @@ Hover over an icon or focus it with **Tab** to read its tooltip. A switch update
 | White dial | While heating is on, drag the rim with a mouse or finger to change the target. You can also use the arrow keys |
 | Center of the display | The large digits show the target. Tap to see the room temperature, selected sensor, ventilation and synchronization settings |
 | Temperature above the icons | The integration's **External temperature** entity shows the reading from the selected sensor or the average of valid readings. A dash means no valid reading |
-| Power | Switch between `heat` and `off`. With mode synchronization enabled, the other thermostats follow |
 | Battery | The fill shows the remaining charge. Green means above 50%, yellow means 21–50%, flashing red means 20% or less, and gray means unavailable. Red stays steady with reduced motion enabled. Tap for the exact value |
-| Lock | Toggle the child lock on this E1 |
+| Lock | Red means the child lock is on, gray means off. Tap to change it on this E1 |
 | Valve | Toggle valve detection (`valve_detection`). Light blue means on and gray means off. Check the tooltip if the switch is unavailable |
-| Wrench at the lower right | Check `valve_alarm`. Green means no alarm, red means a valve problem and gray means no data. Tap for details |
-| Window | See the actual room contact state and tap for ventilation details |
+| Radio waves | Green when the climate entity reports a state, gray when unavailable. Tap for thermostat details. This indicator cannot measure Zigbee signal strength |
+| Window | Red and open if any contact reports open, gray and closed when all are closed. Tap for ventilation details |
 | Calendar | Toggle the shared room schedule. Administrators can hold the icon or press **Shift+Enter** to edit it. If there are no intervals, a tap opens the editor for an administrator |
-| Preset, to the right of the calendar | Choose **Manual** (hand), **Away** (house with an arrow) or **Auto** (Ⓐ) on the display. The **Preset** row in the details opens the same menu |
-| Other indicators | Tap to see the corresponding Home Assistant entity |
+| Preset, right of the calendar | Tap the red hand (**Manual**), amber house and arrow (**Away**) or blue Ⓐ (**Auto**) to choose a preset on the dial. The **Preset** row in the details opens the same menu |
+| Wrench at the lower right | Green for ready, orange for recovery, red for attention and gray for unavailable. Tap for the [wrench menu](#wrench-menu) |
+| Power at the bottom | Red means heating is enabled, gray means off. Tap to switch between `heat` and `off`. With mode synchronization enabled, the other thermostats follow |
+
+The power symbol tells you whether heating is enabled. The E1 can close its valve when the target is reached. The small temperature above the icons still shows the room reading when the E1 uses its own sensor. Tap the center to check the selected source. A fixed protection rule can disable a switch even when it is online.
 
 The window icon follows the `window_open` attribute of the integration's **Ventilation** sensor. It opens as soon as any contact opens and closes when all contacts close, even during the delay before heating resumes. A question mark means no contacts are configured or their state is unknown. The card does not read or toggle the E1's built-in window detection.
+
+### Wrench menu
+
+![A is set to 21 °C. B shows a red wrench and the calibration prompt on the dial.](images/card-health.png)
+
+Tap the wrench to see the current reason. On dials under 200 pixels wide, the menu opens below the dial. Tap the wrench again, tap outside or press **Esc** to close. The menu updates as reports arrive.
+
+- **Valve** opens the linked `valve_alarm` entity when available. A red wrench can also mean incomplete calibration, setup mode, failed restoration or a missing input with **Always external** selected. An orange wrench means the E1 is waiting or restoring settings.
+- **Protection** opens this room’s rules for administrators.
+- **Calibrate** appears for administrators when the E1 needs calibration, **Ask before starting** is selected and the integration can verify the command. A linked valve alarm must report a live **off** both when the action is offered and when you confirm. A restored or assumed value is insufficient. Confirm the E1 is securely mounted before choosing **Start calibration**. The motor will move. A new fault can cancel the confirmation. Wait for a fresh result from the thermostat. Sending the request alone does not confirm success.
 
 ### Choosing Away or Auto
 
@@ -182,7 +228,7 @@ The room schedule starts off for a new room. Open **Room settings → Heating sc
 3. Use **Copy day** to apply those intervals to other days. Review the destination days before choosing **Replace**.
 4. Turn on the **Home Assistant** switch, check the graph and select **Save**.
 
-The editor warns you if a thermostat's built-in **Schedule** is on. Saving an enabled room schedule turns off the built-in program and waits for confirmation. The E1 keeps its `schedule_settings`. You can re-enable its program manually after disabling the room schedule. Keep the MQTT **Schedule** entity available so the integration can read its state.
+When adding new E1s, switch off their built-in programs before enabling the room schedule. For existing members, the editor warns you if a thermostat's built-in **Schedule** is on. Saving an enabled room schedule turns off the built-in program and waits for confirmation. The E1 keeps its `schedule_settings`. To re-enable its program manually, disable the room schedule and check that the [built-in schedule rule](#protection-and-recovery) allows it. Keep the MQTT **Schedule** entity available so the integration can read its state.
 
 **If activation fails**, the editor shows the result for each E1. Home Assistant waits up to 12 seconds for all valves to confirm. If one fails to respond, the new room schedule is not saved. The integration tries to restore only the programs that were on and confirmed switching off during this save. It checks the device identity and skips switches that were already off or changed by the user. Restoration can take up to another 12 seconds.
 
@@ -244,7 +290,7 @@ For manual preset changes, the integration keeps the previous target in memory. 
 
 Open **Configure → Temperature**. The first setup wizard offers the same choices. Both modes use the same list and round the final value to 0.1 °C.
 
-- **Average temperature** is the default for new and existing rooms. Sensors at 20 °C and 21 °C produce 20.5 °C.
+- **Average temperature** is the default. Upgrades keep a saved choice of backup sensors. Sensors at 20 °C and 21 °C produce 20.5 °C.
 - **Backup sensors in priority order** uses the first valid reading. Drag the handles to set the order, then save. The numbered list at the top shows the saved order when you reopen the form. A backup takes over immediately if the primary becomes unavailable. Any higher-priority sensor takes over again as soon as its reading is valid.
 
 | Ordered sensors | All online | 1 offline | 1 and 2 offline | 1 recovers |
@@ -254,6 +300,8 @@ Open **Configure → Temperature**. The first setup wizard offers the same choic
 The delay applies only to falling back to the internal probe. Readings in °F or K are converted to °C. Missing entities, nonnumeric values, `unknown`, `unavailable` and temperatures outside the E1's 0–55 °C input range are excluded.
 
 ### Sensor fallback
+
+This table describes **Automatic** sensor selection. Check each E1 under [Protection and recovery](#protection-and-recovery) for overrides.
 
 | Sensor availability | What happens in the room |
 | --- | --- |
@@ -322,7 +370,9 @@ If you leave the room disabled, check that each E1 uses `internal` or has anothe
 
 ## Upgrades
 
-To upgrade from **0.1.0–0.5.10**, use the method that manages your current installation.
+**Testing beta.8.** Back up Home Assistant and check the current switches on each E1 before updating. In HACS, open **Aqara E1 → Redownload** and choose **v0.5.12-beta.8** if offered. For manual testing, extract the installation ZIP attached to the [pre-release](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.12-beta.8) into your configuration directory. Restart Home Assistant, refresh the dashboard or reopen the app, then review the five sections in each existing room. Check the reported settings before relying on recovery, particularly [Window detection](#protection-and-recovery) if external contacts were already configured. To roll back the configuration and software together, restore the backup.
+
+**Stable installation.** To upgrade from **0.1.0–0.5.10** to **0.5.11**, use the method that manages your current installation.
 
 - **Marketplace**. Open **Settings → Updates** and install the Aqara E1 update.
 - **HACS**. On earlier Home Assistant versions, install the update in HACS.

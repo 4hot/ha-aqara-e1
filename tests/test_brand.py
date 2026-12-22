@@ -16,20 +16,24 @@ if (MAJOR_VERSION, MINOR_VERSION) >= (2026, 11):
 
 
 @pytest.mark.parametrize("view", VIEWS)
-async def test_packaged_logo(hass, hass_client, view):
+@pytest.mark.parametrize(
+    ("name", "width", "height"),
+    [("icon", 256, 256), ("logo", 480, 144)],
+)
+async def test_packaged_logo(hass, hass_client, view, name, width, height):
     """Check the local artwork for all sizes in both light and dark themes."""
     brand = Path(__file__).resolve().parents[1] / "custom_components" / DOMAIN / "brand"
     assert await async_setup_component(hass, "brands", {})
     client = await hass_client()
-    for suffix, size in (("", 256), ("@2x", 512)):
+    for suffix, scale in (("", 1), ("@2x", 2)):
         raw = await hass.async_add_executor_job(
-            (brand / f"icon{suffix}.png").read_bytes
+            (brand / f"{name}{suffix}.png").read_bytes
         )
         assert raw.startswith(b"\x89PNG\r\n\x1a\n")
-        assert unpack(">II", raw[16:24]) == (size, size)
-        for name in ("icon", "logo", "dark_icon", "dark_logo"):
+        assert unpack(">II", raw[16:24]) == (width * scale, height * scale)
+        for theme in ("", "dark_"):
             response = await client.get(
-                f"/api/brands/{view}/{DOMAIN}/{name}{suffix}.png?placeholder=no"
+                f"/api/brands/{view}/{DOMAIN}/{theme}{name}{suffix}.png?placeholder=no"
             )
             assert response.status == 200
             assert response.content_type == "image/png"

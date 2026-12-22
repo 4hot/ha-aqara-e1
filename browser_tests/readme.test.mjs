@@ -6,7 +6,7 @@ import { browser } from "./browser.mjs";
 
 const root = new URL("../", import.meta.url);
 
-for (const [file, count] of [["README.md", 8], ["docs/guide.en.md", 4], ["docs/guide.ru.md", 4]]) {
+for (const [file, count] of [["README.md", 8], ["docs/guide.en.md", 6], ["docs/guide.ru.md", 6]]) {
   test("Chromium renders all screenshots in " + file, async (t) => {
     const doc = new URL(file, root);
     const markdown = await readFile(doc, "utf8");
@@ -15,7 +15,7 @@ for (const [file, count] of [["README.md", 8], ["docs/guide.en.md", 4], ["docs/g
     const page = await browser.newPage();
     t.after(() => page.close());
     for (const [, path] of links) {
-      if (count === 4) assert.equal(path.includes("-ru."), file.includes(".ru."), path);
+      if (file.startsWith("docs/")) assert.equal(path.includes("-ru."), file.includes(".ru."), path);
       const data = await readFile(new URL(path, doc));
       const mime = path.endsWith(".png") ? "image/png" : "image/svg+xml";
       const visible = await page.evaluate(async (url) => {

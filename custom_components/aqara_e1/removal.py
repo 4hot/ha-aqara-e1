@@ -25,6 +25,7 @@ from .const import (
 )
 from .discovery import mqtt_sibling, trusted_input
 from .schedule import TemporaryTarget, manual_target, native_state, schedule_store
+from .window_detection import async_release_detector
 from .windows import Snapshot, snapshot_store
 
 _LOGGER = logging.getLogger(__name__)
@@ -260,6 +261,15 @@ async def async_release(
     """Leave no listener running once control passes back to the device."""
     windows, schedule = snapshot_store(hass, key), schedule_store(hass, key)
     climate, source = controls[CONF_CLIMATE], controls[CONF_SELECT]
+    if devices := _devices(hass, uid, disabling):
+        climate, source = devices
+    await async_release_detector(
+        hass,
+        key,
+        uid,
+        climate,
+        lambda: _devices(hass, uid, disabling) == (climate, source),
+    )
     saved = record = target = None
     confirmed = False
     try:

@@ -37,6 +37,7 @@ from .const import (
 )
 from .discovery import ValveIdentity, bind_inputs, trusted_input
 from .panel import async_setup_panel
+from .protection import member_policy, protection_options
 from .recovery import ValveRecovery, recovery_store
 from .removal import async_clear_disabled_issue, async_disable_room, async_release
 from .schedule import (
@@ -50,6 +51,7 @@ from .schedule import (
 )
 from .sync import RoomSync
 from .temperature import RoomTemperature, TemperatureFeed
+from .window_detection import FIELD, async_release_detector, automatic
 from .windows import Ventilation
 
 _LOGGER = logging.getLogger(__name__)
@@ -439,6 +441,32 @@ class Room:
             extra[CONF_UNIQUE_ID]
             for extra in self._entry.options.get(CONF_EXTRA_THERMOSTATS, [])
         }
+
+        async def finish(valve):
+            async with valve._lock:
+                detector = valve.recovery.detector
+                await detector.async_flush()
+                uid = detector.uid
+                options = self._entry.options
+                if (
+                    not detector.active
+                    or uid not in members | {self._entry.unique_id}
+                    or automatic(options, uid)
+                ):
+                    return
+                # The room still owns this thermostat, but no longer overrides
+                # its detector. An explicit new rule supersedes the old baseline.
+                await async_release_detector(
+                    self.hass,
+                    valve.key,
+                    uid,
+                    valve.windows.climate,
+                    lambda: valve.identity.matches() and self._entry.options is options,
+                    discard=protection_options(options)["enabled"]
+                    and member_policy(options, uid)[FIELD] not in ("auto", "ignore"),
+                )
+
+        await asyncio.gather(*(finish(v) for v in self.controllers.values()))
 
         async def release(extra):
             valve = self.controllers[extra[CONF_CLIMATE]]

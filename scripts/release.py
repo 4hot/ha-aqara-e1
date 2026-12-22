@@ -113,6 +113,9 @@ def public_files(files: dict[str, bytes]) -> dict[str, bytes]:
             data = data.replace(
                 b'src="assets/aqara-e1.svg"',
                 b'src="custom_components/aqara_e1/brand/icon.png"',
+            ).replace(
+                b'src="assets/aqara-e1-logo.svg"',
+                b'src="custom_components/aqara_e1/brand/logo.png"',
             )
         elif name == ".gitignore":
             data = data.replace(b"/custom_components/aqara_e1/brand/*.png\n", b"")

@@ -40,6 +40,22 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(files[path], (ROOT / path).read_bytes())
         self.assertNotIn(".gitlab-ci.yml", files)
 
+    def test_public_export_keeps_brand_sources_and_readme_logo(self):
+        component = component_files()
+        files = public_files(component)
+        brand = "custom_components/aqara_e1/brand"
+        self.assertIn(f'src="{brand}/logo.png"'.encode(), files["README.md"])
+        for suffix in ("", "@2x"):
+            for name, source in (("icon", "aqara-e1"), ("logo", "aqara-e1-logo")):
+                artwork = f"assets/{source}{suffix}.svg"
+                self.assertEqual(files[artwork], (ROOT / artwork).read_bytes())
+                path = f"{brand}/{name}{suffix}.png"
+                self.assertEqual(files[path], component[path])
+            self.assertNotEqual(
+                files[f"{brand}/icon{suffix}.png"],
+                files[f"{brand}/logo{suffix}.png"],
+            )
+
     def test_host_tags_share_one_version(self):
         tag = f"v{self.version}"
         with patch.dict(

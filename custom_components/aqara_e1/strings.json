@@ -252,6 +252,14 @@
     "recovery_prompt": {
       "title": "Check {climate}",
       "description": "The E1 needs calibration. Check that the thermostat is firmly attached to its radiator. Open the wrench on its card and confirm the mounting before starting the motor."
+    },
+    "detector_auto": {
+      "title": "Built-in window detection turned off",
+      "description": "External contacts are configured for `{climate}`. The Auto rule turned off built-in Window detection. You can change this rule under Protection and recovery."
+    },
+    "detector_recovery": {
+      "title": "Check window detection on {climate}",
+      "description": "Aqara E1 could not confirm the previous Window detection setting on `{climate}`. Check the device and set Window detection manually. The integration will not retry."
     }
   }
 }

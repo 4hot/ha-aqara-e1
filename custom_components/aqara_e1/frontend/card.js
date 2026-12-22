@@ -1578,7 +1578,8 @@ class AqaraE1Card extends HTMLElement {
   _canCalibrate(state) {
     return this._hass.user?.is_admin && !!state?.member.calibration_revision &&
       state.health === 'attention' && ['uncalibrated', 'setup'].includes(state.reason) &&
-      (!state.sources.fault || binary(this._hass.states[state.sources.fault]) === false);
+      (!state.sources.fault || (!this._hass.states[state.sources.fault]?.attributes?.assumed_state &&
+        binary(this._hass.states[state.sources.fault]) === false));
   }
 
   _renderHealth(locale) {

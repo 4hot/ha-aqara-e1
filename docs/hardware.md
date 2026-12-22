@@ -1,6 +1,27 @@
-# Aqara E1 · t2 + t3
+# Aqara E1 · Physical tests / Проверки на устройствах
 
 ## English
+
+**Version scope.** The installed **beta.7** card received a visual check of the new wrench menu. That check covered the appearance only. Physical tests of **v0.5.12-beta.8** are pending, including the return of built-in window detection and the calibration safeguards. The measurements below belong to the indicated builds.
+
+### 22 December 2026 · v0.5.12-beta.6 on three physical E1s
+
+We upgraded beta.5 through HACS, restarted Home Assistant Core **2026.12.3** and verified the loaded version. Three SRTS-A01s on firmware `0.0.0_1030` used Zigbee2MQTT. One E1 was in a separate room and two were linked. The room editor’s server operations ran on this installation. Browser tests ran separately in Chromium.
+
+With the linked room’s schedule disabled, we sent each command to one thermostat and checked both reports in Home Assistant and a sample of Zigbee2MQTT messages. **All 30 steps matched expectations**, including steps that restored targets and presets. The separate E1 did not affect the pair during its own Away, target and power tests.
+
+| Target sync | Mode sync | Steps | Observed behavior |
+| --- | --- | ---: | --- |
+| On | On | 8/8 | Targets and Away round trips worked both ways. Off from one valve and Heat from the other reached both. |
+| Off | On | 8/8 | Power and Away followed in the opposite direction. Manual targets remained distinct after Away. |
+| On | Off | 6/6 | Targets followed both ways. Auto and Manual stayed local. |
+| Off | Off | 8/8 | Targets and Away stayed local on both valves. |
+
+**Recovery.** We changed switches over MQTT and reloaded the room entries without interrupting power. The E1s recovered individual valve detection and lock values. A confirmed lock change in Home Assistant became the new remembered value. With external contacts configured, the built-in detector returned to off on all three devices in about 35 seconds. The separate E1 also switched between the internal sensor, the first available external sensor and the average of four sensors.
+
+**Minimum target.** With the schedule active, we set one E1 to 5 °C and turned it off within 30 seconds. We repeated this with the other E1. The affected thermostat reported the scheduled 22.5 °C again while still off, 33.39 and 33.36 seconds after each Off report. Its peer stayed in Heat at 22.5 °C. We re-enabled each affected E1 separately. A single 5 °C request can still be intentional. Report intervals do not measure motor travel or guarantee future timing.
+
+**Restoration and limits.** After reloading both rooms, we compared the effective sensor order, bindings, schedules, manual targets, ventilation settings, protection and synchronization with the initial snapshots. The original settings were back, both schedules were active and all three E1s reported ready. We left beta.6 installed. We did not open windows, disconnect all temperature sensors or the broker, remove batteries, obstruct a valve or run calibration.
 
 ### 21 December 2026 · v0.5.11 on two physical valves
 
@@ -43,6 +64,27 @@ The two external readings changed from 24.01 and 23.84 °C to 24.10 and 23.84 °
 The check used existing records and sent no commands. [The v0.5.9 regression test](../tests/test_temperature_order.py) replays those readings and adds a simulated third sensor. [Feed failures](../tests/test_feed.py), [room removal](../tests/test_removal.py) and [both directions of synchronization](../tests/test_pair_sync.py) run against simulated E1 devices. Physical failover and room removal on v0.5.9 remain unverified.
 
 ## Русский
+
+**Границы проверки.** После установки **beta.7** пользователь визуально проверил новое меню ключа. Эта проверка касалась только внешнего вида. Испытания **v0.5.12-beta.8** на термоголовках ещё предстоят, включая возврат встроенного обнаружения окна и защиту при запуске калибровки. Ниже для каждого прогона указана его версия.
+
+### 22 декабря 2026 года · v0.5.12-beta.6 на трёх физических E1
+
+После обновления с beta.5 через HACS перезапустили Home Assistant Core **2026.12.3** и проверили загруженную версию. Три SRTS-A01 с прошивкой `0.0.0_1030` работали через Zigbee2MQTT. Одна E1 была в отдельной комнате, две — в общей. В рабочей системе проверяли серверные команды редактора, интерфейс проверяли отдельно в Chromium.
+
+У пары выключили график комнаты. Каждую команду отправляли одной E1, сверяли ответы обеих в Home Assistant и выборку сообщений Zigbee2MQTT. **Все 30 шагов дали ожидаемый результат**, включая возврат температур и предустановок. Проверки температуры, режима «Не дома» и питания в отдельной комнате не повлияли на пару.
+
+| Синхронизация температуры | Синхронизация режима | Шаги | Наблюдение |
+| --- | --- | ---: | --- |
+| Вкл. | Вкл. | 8/8 | Передача температуры и возврат из «Не дома» сработали в обе стороны. Выключение с одной E1 и включение с другой передались обеим. |
+| Выкл. | Вкл. | 8/8 | Питание и режим «Не дома» передавались в обратном направлении. После выхода из «Не дома» ручные температуры остались разными. |
+| Вкл. | Выкл. | 6/6 | Температура передавалась в обе стороны. «Авто» и «Вручную» менялись только на выбранной E1. |
+| Выкл. | Выкл. | 8/8 | Температура и «Не дома» менялись только на выбранной E1. |
+
+**Восстановление.** Меняли переключатели через MQTT и перезагружали записи комнат без отключения питания. Восстановились индивидуальные значения контроля клапана и блокировки. Подтверждённое изменение блокировки в Home Assistant стало новым запомненным значением. При настроенных внешних контактах встроенный детектор на всех трёх E1 снова выключился примерно за 35 секунд. В отдельной комнате проверили встроенный датчик, первый доступный внешний и среднее по четырём датчикам.
+
+**Минимальная температура.** При активном графике задали 5 °C и до истечения 30 секунд выключили эту E1. Повторили на второй. Через 33,39 и 33,36 секунды после отчёта Off проверяемая E1 снова сообщила 22,5 °C по графику, оставаясь выключенной. Соседняя E1 сохранила обогрев и 22,5 °C. Каждую проверенную E1 включили отдельно. Одиночная команда 5 °C может считаться намеренной. Интервалы между отчётами не показывают время хода клапана и не гарантируют такую же скорость в дальнейшем.
+
+**Возврат и ограничения.** После перезагрузки обеих записей сверили порядок и привязки датчиков, графики, ручные температуры, проветривание, защиту и синхронизацию с исходными снимками. Действующие настройки совпали, графики работали, все три E1 сообщили о готовности. Оставили beta.6. Окна не открывали, полную потерю датчиков и отключение брокера не вызывали, батарейки не вынимали, клапан не блокировали, калибровку не запускали.
 
 ### 21 декабря 2026 года · v0.5.11 на двух физических термоголовках
 

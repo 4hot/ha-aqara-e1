@@ -1261,7 +1261,9 @@ describe("Per-valve diagnostics and calibration", () => {
     await report(page, bindings.valve_alarm, "off", { restored: true });
     await icon(page, "fault").click();
     assert.ok(await calibrate.isHidden());
-    await report(page, bindings.valve_alarm, "off", { restored: false });
+    await report(page, bindings.valve_alarm, "off", { restored: false, assumed_state: true });
+    assert.ok(await calibrate.isHidden());
+    await report(page, bindings.valve_alarm, "off", { restored: false, assumed_state: false });
     assert.ok(await calibrate.isVisible());
     await calibrate.click();
     await page.locator(".e1-health input").check();

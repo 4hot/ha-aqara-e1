@@ -6,7 +6,7 @@ from hashlib import sha256
 import probatio
 from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
@@ -18,6 +18,18 @@ from .discovery import mqtt_sibling
 @callback
 def register_calibration(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, _calibrate)
+
+
+def _reported(hass: HomeAssistant, name: str | None) -> State | None:
+    """A state restored from disk or inferred from a command is not a report."""
+    state = hass.states.get(name) if name else None
+    if (
+        not state
+        or state.attributes.get("restored")
+        or state.attributes.get("assumed_state")
+    ):
+        return None
+    return state
 
 
 def _target(valve) -> tuple[str, str] | None:
@@ -36,17 +48,17 @@ def _target(valve) -> tuple[str, str] | None:
         return None
     key, expected = ("setup", "on") if reason == "setup" else ("calibrated", "off")
     diagnostic = mqtt_sibling(registry, item, "binary_sensor", key)
-    state = hass.states.get(diagnostic) if diagnostic else None
-    if not state or state.state != expected or state.attributes.get("restored"):
+    state = _reported(hass, diagnostic)
+    if not state or state.state != expected:
         return None
     alarm = mqtt_sibling(registry, item, "binary_sensor", "valve_alarm")
-    if alarm and not hass.states.is_state(alarm, "off"):
+    if alarm and (not (report := _reported(hass, alarm)) or report.state != "off"):
         return None
     for feature in ("calibrate", "button_calibrate"):
         button = mqtt_sibling(registry, item, "button", feature)
-        if not button or not (action := hass.states.get(button)):
+        if not button or not (action := _reported(hass, button)):
             continue
-        if action.state == "unavailable" or action.attributes.get("restored"):
+        if action.state == "unavailable":
             continue
         try:
             pressed = dt_util.parse_datetime(action.state)
@@ -58,7 +70,12 @@ def _target(valve) -> tuple[str, str] | None:
             and pressed + timedelta(seconds=30) > dt_util.utcnow()
         ):
             return None
-        identity = f"{item.id}:{item.unique_id}:{button}:{action.state}:{key}:{state.last_changed.isoformat()}"
+        # A detached alarm or re-created button invalidates an open dialog.
+        alarm_id = registry.async_get(alarm).id if alarm else ""
+        identity = (
+            f"{item.id}:{item.unique_id}:{button}:{registry.async_get(button).id}:"
+            f"{action.state}:{alarm_id}:{key}:{state.last_changed.isoformat()}"
+        )
         return button, sha256(identity.encode()).hexdigest()
     return None
 
