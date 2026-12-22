@@ -1,71 +1,48 @@
-name: Test and package Aqara E1
+name: Attach verified v0.5.12-beta.3 installer
 
 on:
   push:
-  pull_request:
-  workflow_dispatch:
+    branches: ['publish/v0.5.12-beta.3']
 
 permissions:
-  contents: read
+  contents: write
+  actions: read
 
 jobs:
-  compatibility:
+  upload:
+    if: github.repository == '4hot/ha-aqara-e1' && github.ref == 'refs/heads/publish/v0.5.12-beta.3'
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        core: ["2026.10", "2026.11"]
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - name: Fetch the tested beta artifact
+        uses: actions/download-artifact@v4
         with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.14.2"
-      - name: Test Home Assistant ${{ matrix.core }} from the installation ZIP
-        run: |
-          python -m pip install -r requirements-test-${{ matrix.core }}.txt
-          python scripts/build.py
-          python -m zipfile -e dist/aqara-e1-*.zip .install-test
-          cp -R pyproject.toml tests .install-test/
-          cd .install-test
-          python -m pytest -v --no-header
-
-  verify:
-    needs: compatibility
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.14.2"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - name: Check release version and build installation ZIP
-        run: |
-          python -m unittest discover -s scripts -p 'test_*.py'
-          python scripts/build.py
-          python -m zipfile -e dist/aqara-e1-*.zip .install-test
-          cp -R pyproject.toml tests .install-test/
-      - name: Test Home Assistant from the installation ZIP
-        run: |
-          python -m pip install -r requirements-test.txt
-          cd .install-test
-          python -m pytest -v --no-header
-      - name: Test thermostat cards, editor and documentation in Chromium
-        run: |
-          npm ci --prefix browser_tests --ignore-scripts --no-audit --no-fund
-          cd .install-test
-          node --test ../browser_tests/*.test.mjs
-      - name: Verify the tested package and prepare release assets
-        run: python scripts/release.py
-      - uses: actions/upload-artifact@v4
-        with:
+          github-token: ${{ github.token }}
+          run-id: 50944118129
           name: aqara-e1-release
-          path: dist/
-          if-no-files-found: error
+          path: dist
+      - name: Verify the build and attach only the installer to the beta draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          file=aqara-e1-0.5.12-beta.3.zip
+          expected=2ddf2db52a07ac4b20b587da8d8b7beae1b11aea2a942ad83b38b95626043155
+          commit=2e70115455d7db3a2bacd2489e2a8d76548696ef
+          repo=repos/4hot/ha-aqara-e1
+          endpoint="$repo/releases/492357928"
+          echo "$expected  $file" | sha256sum --check
+          echo "0fdc6a5fc3f83f941464986c1bebee2ba0d51dc0ba1a7dd8c723f56f9c41cf9b  v0.5.12-beta.3.md" | sha256sum --check
+          gh api "$repo/actions/runs/50944118129" | jq -e --arg sha "$commit" '.head_sha == $sha and .head_branch == "beta" and .conclusion == "success"'
+          gh api "$repo/commits/$commit" | jq -e '.commit.verification.verified'
+          gh api "$repo/releases/latest" | jq -e '.tag_name == "v0.5.11"'
+          gh api "$endpoint" > "$RUNNER_TEMP/preview.json"
+          jq -e --arg sha "$commit" '.draft and .prerelease and .tag_name == "v0.5.12-beta.3" and .target_commitish == $sha and (.assets | length == 0)' "$RUNNER_TEMP/preview.json"
+          jq -j '.body' "$RUNNER_TEMP/preview.json" | sha256sum | grep -F 'b68274f938d0166ca81754090968c986904c6a18d17b2c329f3826adfd3d91de'
+          curl --silent --show-error --fail \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H 'Content-Type: application/zip' \
+            --data-binary "@$file" \
+            "https://uploads.github.com/$endpoint/assets?name=$file" \
+            | jq -e --arg sha "sha256:$expected" '.state == "uploaded" and .digest == $sha'
