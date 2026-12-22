@@ -12,7 +12,13 @@ from homeassistant.util import dt as dt_util
 
 from .away import AwayTransition
 from .const import CONF_SYNC_MODE, CONF_SYNC_TEMPERATURE
-from .schedule import ValveSchedule, current_interval, manual_target, native_state
+from .schedule import (
+    RESUME_DELAY,
+    ValveSchedule,
+    current_interval,
+    manual_target,
+    native_state,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -69,6 +75,7 @@ class RoomSync:
         self._pending: dict[str, dict[str, Value]] = {member: {} for member in members}
         self._expected: dict[tuple[str, str], dict[Value, datetime]] = {}
         self._away = {member: AwayTransition() for member in members}
+        self._resume_at: dict[str, datetime | None] = {}
 
     def reset(self) -> None:
         """Never replay old changes after a disconnect or a ventilation cycle."""
@@ -77,6 +84,14 @@ class RoomSync:
         self._expected.clear()
         for transition in self._away.values():
             transition.reset()
+
+    def broker_reconnected(self) -> None:
+        """Ignore replays even if HA kept cached climate states during the outage."""
+        ready = dt_util.utcnow() + RESUME_DELAY
+        self._resume_at = {
+            name: ready if _available(self.hass.states.get(name)) else None
+            for name in self._members
+        }
 
     def _outstanding(self, member: str, key: str) -> dict[Value, datetime]:
         now = dt_util.utcnow()
@@ -97,6 +112,12 @@ class RoomSync:
         """Resolve ambiguous Away temperatures before either schedule or sync sees an edit."""
         schedule = self._members[source]
         transition = self._away[source]
+        # Only a previously live thermostat can have a stale state to replay.
+        # Unknown startup states must not suppress the first real dial edit.
+        if _available(old) and not _available(new):
+            self._resume_at[source] = None
+        elif source in self._resume_at and _available(new) and not _available(old):
+            self._resume_at[source] = dt_util.utcnow() + RESUME_DELAY
         if self._paused():
             self.reset()
             schedule.observe(old, new, paused=True)
@@ -108,6 +129,21 @@ class RoomSync:
                 self._expected.pop((source, key), None)
             schedule.observe(old, new, paused=True)
             return set()
+
+        resume = self._resume_at.get(source)
+        if resume is not None and dt_util.utcnow() < resume:
+            # MQTT can expose a cached state before the live report. Keep
+            # corrections local, including any delayed frost setpoint.
+            if transition.before is not None or "away" in self._outstanding(
+                source, "preset_mode"
+            ):
+                # A live peer can still initiate a split Away handoff.
+                transition.observe(self.hass, old, new, expected=False)
+            for key in self._keys:
+                self._outstanding(source, key).pop(_value(new, key), None)
+            schedule.observe(old, new, paused=True)
+            return set()
+        self._resume_at.pop(source, None)
 
         before = transition.before
         value = _value(new, "temperature")

@@ -16,13 +16,14 @@ from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .const import (
     CONF_FALLBACK_DELAY,
+    CONF_INPUT_BINDINGS,
     CONF_NUMBER,
     CONF_SELECT,
     CONF_TEMPERATURE_MODE,
     CONF_TEMPERATURES,
     DEFAULT_FALLBACK_DELAY,
 )
-from .discovery import ValveIdentity
+from .discovery import ValveIdentity, trusted_input
 
 CELSIUS = UnitOfTemperature.CELSIUS
 MIN_INTERVAL = timedelta(minutes=1)
@@ -59,6 +60,7 @@ class RoomTemperature:
 
     def __init__(self, entry: ConfigEntry) -> None:
         self.sources = entry.options[CONF_TEMPERATURES]
+        self._bindings = entry.options.get(CONF_INPUT_BINDINGS, {})
         self.mode = entry.options.get(CONF_TEMPERATURE_MODE, "average")
         self.active_source: str | None = None
         self.delay = timedelta(
@@ -70,7 +72,10 @@ class RoomTemperature:
         self._states: dict[str, State | None] = {}
 
     def start(self, hass: HomeAssistant, now: datetime) -> None:
-        self._states = {s: hass.states.get(s) for s in self.sources}
+        self._states = {
+            s: hass.states.get(s) if trusted_input(hass, self._bindings, s) else None
+            for s in self.sources
+        }
         self._calculate(now)
 
     def observe(self, entity_id: str, state: State | None, now: datetime) -> None:

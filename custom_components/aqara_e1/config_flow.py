@@ -19,6 +19,7 @@ from .const import (
     CONF_CLOSE_DELAY,
     CONF_EXTRA_THERMOSTATS,
     CONF_FALLBACK_DELAY,
+    CONF_INPUT_BINDINGS,
     CONF_NUMBER,
     CONF_OPEN_DELAY,
     CONF_SCHEDULE,
@@ -33,7 +34,7 @@ from .const import (
     DOMAIN,
     PANEL_PATH,
 )
-from .discovery import mqtt_control_ids, mqtt_sibling
+from .discovery import bind_inputs, mqtt_control_ids, mqtt_sibling, trusted_input
 from .schedule import native_state
 
 _SECTIONS = {
@@ -329,16 +330,39 @@ def _is_temperature(hass: HomeAssistant, entity_id: str) -> bool:
     )
 
 
-def _validate(hass: HomeAssistant, options: dict[str, Any]) -> dict[str, str]:
+def _input_ids(hass: HomeAssistant, domain: str) -> dict[str, tuple]:
+    """Remember the registry identities shown in one sensor picker."""
+    return {
+        item.entity_id: (item.id, item.unique_id, item.device_id)
+        for item in er.async_get(hass).entities.values()
+        if item.domain == domain
+    }
+
+
+def _validate(
+    hass: HomeAssistant, options: dict[str, Any], offered: dict[str, tuple]
+) -> dict[str, str]:
     """Validate device classes, unique inputs and whole-minute delays."""
+
+    def unchanged(name: str) -> bool:
+        # State-only inputs have no registry identity. Never accept a newly
+        # registered entity in their place, including the room's own outputs.
+        item = er.async_get(hass).async_get(name)
+        return offered.get(name) == (
+            (item.id, item.unique_id, item.device_id) if item else None
+        )
+
     errors = {}
     temperatures = options.get(CONF_TEMPERATURES)
     windows = options.get(CONF_WINDOWS, [])
     if temperatures is not None and (
-        not temperatures or not all(_is_temperature(hass, s) for s in temperatures)
+        not temperatures
+        or not all(unchanged(s) and _is_temperature(hass, s) for s in temperatures)
     ):
         errors[CONF_TEMPERATURES] = "invalid_temperature"
-    if len(windows) > 5 or any(not hass.states.get(entity_id) for entity_id in windows):
+    if len(windows) > 5 or any(
+        not unchanged(name) or not hass.states.get(name) for name in windows
+    ):
         errors[CONF_WINDOWS] = "invalid_windows"
     for field in (CONF_TEMPERATURES, CONF_WINDOWS):
         if field in options and len(set(options[field])) != len(options[field]):
@@ -356,6 +380,9 @@ def _validate(hass: HomeAssistant, options: dict[str, Any]) -> dict[str, str]:
 class AqaraE1ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Set up a room in order, then offer the optional editor for the saved room."""
 
+    _offered: dict[str, str] | None = None
+    _temperature_ids: dict[str, tuple]
+    _window_ids: dict[str, tuple]
     _selected: list[str]
     _identities: list[str]
     _sync: dict[str, bool]
@@ -379,6 +406,11 @@ class AqaraE1ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             selected = user_input[CONF_CLIMATE]
             devices, error = _resolve(self.hass, thermostats, selected)
             if error is None:
+                if self._offered is not None and any(
+                    self._offered.get(device[CONF_CLIMATE]) != device[CONF_UNIQUE_ID]
+                    for device in devices
+                ):
+                    return self.async_abort(reason="thermostat_changed")
                 await self.async_set_unique_id(devices[0][CONF_UNIQUE_ID])
                 self._abort_if_unique_id_configured()
                 self._selected = selected
@@ -389,6 +421,7 @@ class AqaraE1ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 }
                 return await self.async_step_temperature()
             errors[CONF_CLIMATE] = error
+        self._offered = {name: item.unique_id for name, item in thermostats.items()}
         schema = _settings_schema(self.hass, thermostats, "thermostats")
         return self.async_show_form(
             step_id="user",
@@ -401,9 +434,12 @@ class AqaraE1ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         errors = {}
-        if user_input is not None and not (errors := _validate(self.hass, user_input)):
+        if user_input is not None and not (
+            errors := _validate(self.hass, user_input, self._temperature_ids)
+        ):
             self._temperature = user_input
             return await self.async_step_ventilation()
+        self._temperature_ids = _input_ids(self.hass, "sensor")
         return self.async_show_form(
             step_id="temperature",
             data_schema=self.add_suggested_values_to_schema(
@@ -425,23 +461,25 @@ class AqaraE1ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if error:
                 return self.async_abort(reason=error)
             if [device[CONF_UNIQUE_ID] for device in devices] != self._identities:
-                return self.async_abort(reason="missing_controls")
+                return self.async_abort(reason="thermostat_changed")
             primary, *extras = devices
             primary.pop(CONF_UNIQUE_ID)
-            if _validate(self.hass, self._temperature):
+            if _validate(self.hass, self._temperature, self._temperature_ids):
                 return await self.async_step_temperature(self._temperature)
-            if not (errors := _validate(self.hass, user_input)):
+            if not (errors := _validate(self.hass, user_input, self._window_ids)):
                 options = {
                     **self._sync,
                     **self._temperature,
                     **user_input,
                     CONF_EXTRA_THERMOSTATS: extras,
                 }
+                bind_inputs(self.hass, options)
                 return self.async_create_entry(
                     title=group_title(self.hass, primary, options),
                     data=primary,
                     options=options,
                 )
+        self._window_ids = _input_ids(self.hass, "binary_sensor")
         return self.async_show_form(
             step_id="ventilation",
             data_schema=self.add_suggested_values_to_schema(
@@ -461,10 +499,14 @@ class AqaraE1ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 class AqaraE1OptionsFlow(config_entries.OptionsFlow):
     """Edit one section at a time without overwriting the rest of the room."""
 
+    _input_ids: dict[str, tuple]
     _original: dict[str, Any]
     _offered: dict[str, str]
     _pending: dict[str, Any]
     _lost: tuple[str, ...]
+    _omitted: tuple[str, ...]
+    _hidden: tuple[str, ...]
+    _input_section: str
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -484,6 +526,31 @@ class AqaraE1OptionsFlow(config_entries.OptionsFlow):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         return await self._section("thermostats", user_input)
+
+    async def async_step_confirm_inputs(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Dropping hidden inputs can change heating even on a delay-only edit."""
+        if user_input is not None:
+            if not user_input["confirm"]:
+                return self.async_abort(reason="removal_cancelled")
+            return await self._section(
+                self._input_section, self._pending, confirmed=self._omitted
+            )
+        return self.async_show_form(
+            step_id="confirm_inputs",
+            data_schema=probatio.Schema(
+                {
+                    probatio.Required(
+                        "confirm", default=False
+                    ): selector.BooleanSelector()
+                }
+            ),
+            description_placeholders={
+                "inputs": ", ".join(f"`{name}`" for name in self._omitted)
+            },
+            last_step=True,
+        )
 
     async def async_step_confirm_removal(
         self, user_input: dict[str, Any] | None = None
@@ -545,21 +612,48 @@ class AqaraE1OptionsFlow(config_entries.OptionsFlow):
         primary = entry.data[CONF_CLIMATE]
         thermostats = _thermostats(self.hass)
         current = {k: entry.options.get(k) for k in _SECTIONS[section]}
+        if section != "thermostats":
+            key = CONF_TEMPERATURES if section == "temperature" else CONF_WINDOWS
+            bindings = entry.options.get(CONF_INPUT_BINDINGS, {})
+            current[CONF_INPUT_BINDINGS] = {
+                name: bindings.get(name) for name in entry.options.get(key, [])
+            }
+            hidden = tuple(
+                name
+                for name in entry.options.get(key, [])
+                if not trusted_input(self.hass, bindings, name)
+            )
         errors = {}
         if user_input is not None:
             if current != self._original:
                 return self.async_abort(reason="settings_changed")
-            errors = _validate(self.hass, user_input)
-            if section == "thermostats":
+            if section != "thermostats":
+                if hidden != self._hidden:
+                    return self.async_abort(reason="settings_changed")
+                omitted = tuple(name for name in hidden if name not in user_input[key])
+                if confirmed and omitted != confirmed:
+                    return self.async_abort(reason="settings_changed")
+                errors = _validate(self.hass, user_input, self._input_ids)
+                if omitted and not errors and not confirmed:
+                    self._pending = user_input
+                    self._input_section = section
+                    self._omitted = omitted
+                    return await self.async_step_confirm_inputs()
+            else:
                 selected = [primary, *user_input[CONF_EXTRA_THERMOSTATS]]
                 lost = _lost_extras(self.hass, entry, selected)
                 if confirmed and lost != confirmed:
                     return self.async_abort(reason="settings_changed")
                 # The loaded room releases each dropped member on reload and
                 # leaves a persistent Repair with the saved heating settings.
-                if lost and (
+                removed = {
+                    item[CONF_CLIMATE]
+                    for item in entry.options.get(CONF_EXTRA_THERMOSTATS, [])
+                    if item[CONF_CLIMATE] not in selected
+                }
+                if removed and (
                     entry.state is not config_entries.ConfigEntryState.LOADED
-                    or not all(name in entry.runtime_data.controllers for name in lost)
+                    or not removed.issubset(entry.runtime_data.controllers)
                 ):
                     return self.async_abort(reason="room_not_loaded")
                 devices, error = _resolve(self.hass, thermostats, selected, entry, lost)
@@ -578,16 +672,22 @@ class AqaraE1OptionsFlow(config_entries.OptionsFlow):
                 else:
                     user_input[CONF_EXTRA_THERMOSTATS] = devices[1:]
             if not errors:
-                return self.async_create_entry(
-                    data={
-                        CONF_FALLBACK_DELAY: DEFAULT_FALLBACK_DELAY,
-                        **entry.options,
-                        **user_input,
-                    }
-                )
+                options = {
+                    CONF_FALLBACK_DELAY: DEFAULT_FALLBACK_DELAY,
+                    **entry.options,
+                    **user_input,
+                }
+                bind_inputs(self.hass, options, user_input)
+                return self.async_create_entry(data=options)
         else:
             self._original = current
             user_input = dict(entry.options)
+            if section != "thermostats":
+                self._hidden = hidden
+                # A different owner of the previous name needs an explicit choice.
+                user_input[key] = [
+                    name for name in user_input.get(key, []) if name not in hidden
+                ]
             if section == "thermostats":
                 self._offered = {
                     name: valve.unique_id for name, valve in thermostats.items()
@@ -596,6 +696,12 @@ class AqaraE1OptionsFlow(config_entries.OptionsFlow):
                     item[CONF_CLIMATE]
                     for item in entry.options.get(CONF_EXTRA_THERMOSTATS, [])
                 ]
+        if section != "thermostats":
+            # A validation warning shows a fresh picker. A subsequent choice
+            # must match the identities on that screen, not the original one.
+            self._input_ids = _input_ids(
+                self.hass, "sensor" if section == "temperature" else "binary_sensor"
+            )
         placeholders = None
         if section == "thermostats":
             placeholders = {"primary": primary}

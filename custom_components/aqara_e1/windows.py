@@ -14,10 +14,12 @@ from homeassistant.util import dt as dt_util
 from .const import (
     CONF_ACTION,
     CONF_CLOSE_DELAY,
+    CONF_INPUT_BINDINGS,
     CONF_OPEN_DELAY,
     CONF_WINDOWS,
     DOMAIN,
 )
+from .discovery import trusted_input
 
 
 @dataclass(frozen=True)
@@ -78,6 +80,7 @@ class Ventilation:
         self.climate = climate
         self._can_write = can_write
         self.contacts = entry.options[CONF_WINDOWS]
+        self._bindings = entry.options.get(CONF_INPUT_BINDINGS, {})
         self._states: dict[str, State | None] = {}
         self.action = entry.options[CONF_ACTION]
         self.open_delay = timedelta(minutes=entry.options[CONF_OPEN_DELAY])
@@ -146,7 +149,12 @@ class Ventilation:
 
     def start(self) -> None:
         """Observe all contacts after the room finishes loading."""
-        self._states = {s: self.hass.states.get(s) for s in self.contacts}
+        self._states = {
+            s: self.hass.states.get(s)
+            if trusted_input(self.hass, self._bindings, s)
+            else None
+            for s in self.contacts
+        }
         self.observe()
 
     def observe(self, entity_id: str | None = None, state: State | None = None) -> None:

@@ -175,6 +175,16 @@ const presetWarning = (page) => presetMenu(page).locator(".e1-preset-confirm");
 const cancelPreset = (page) => presetMenu(page).locator("button[data-cancel-preset]");
 const confirmPreset = (page) => presetMenu(page).locator("button[data-confirm-preset]");
 
+async function stallServices(page) {
+  await page.evaluate(() => {
+    window.requests = [];
+    hass.callService = (...args) => {
+      calls.push(structuredClone(args));
+      return new Promise((resolve, reject) => requests.push({ resolve, reject }));
+    };
+  });
+}
+
 async function requestPreset(page, mode) {
   await icon(page, "preset").click();
   await option(page, mode).click();
@@ -1017,5 +1027,74 @@ describe("Aqara E1 thermostat card", () => {
     assert.notEqual(await button.getAttribute("aria-busy"), "true");
     assert.equal(await lit(page, "valve_detection"), true);
     assert.deepEqual(await calls(page), [switchCall(bindings.valve_detection, false)]);
+  });
+
+  for (const event of ["timeout", "report", "new valve", "remount"]) {
+    test("A stalled temperature service releases the card on " + event, async (t) => {
+      const page = await openCard(t);
+      await page.clock.install();
+      await stallServices(page);
+      const ring = page.locator(".e1-ring");
+      const power = page.locator(".e1-power");
+      await ring.press("ArrowUp");
+      await ring.press("ArrowDown");
+      assert.equal((await calls(page)).length, 1);
+      assert.equal(await power.getAttribute("aria-disabled"), "true");
+
+      if (event === "timeout") {
+        await page.clock.fastForward(7000);
+        assert.ok(await page.locator(".e1-error").isVisible());
+      } else if (event === "report") {
+        await report(page, t2, "heat", { temperature: 23.5 });
+      } else if (event === "new valve") {
+        await page.evaluate((id) => card.setConfig({ climate_entity: id }), t3);
+      } else {
+        await page.evaluate(() => {
+          card.remove();
+          document.body.append(card);
+        });
+      }
+      assert.equal(await power.getAttribute("aria-disabled"), "false");
+      assert.equal(await icon(page, "preset").getAttribute("aria-disabled"), "false");
+      assert.equal((await calls(page)).length, 1);
+
+      await ring.press("ArrowDown");
+      const entity_id = event === "new valve" ? t3 : t2;
+      const temperature = event === "report" ? 23 : 22.5;
+      assert.deepEqual((await calls(page))[1], [
+        "climate", "set_temperature", { temperature }, { entity_id },
+      ]);
+      // A late completion of request 1 cannot release or overwrite request 2.
+      await page.evaluate((ok) => ok ? requests[0].resolve() : requests[0].reject(), event === "timeout");
+      await ring.press("ArrowUp");
+      assert.equal((await calls(page)).length, 2);
+      assert.equal(await power.getAttribute("aria-disabled"), "true");
+      assert.ok(await page.locator(".e1-error").isHidden());
+      await report(page, entity_id, "heat", { temperature });
+      assert.equal(await power.getAttribute("aria-disabled"), "false");
+    });
+  }
+
+  test("A late preset failure cannot clear the new power command after timeout", async (t) => {
+    const page = await openCard(t);
+    await page.clock.install();
+    await stallServices(page);
+    await requestPreset(page, "away");
+    await confirmPreset(page).click();
+    const power = page.locator(".e1-power");
+    await page.clock.fastForward(29000);
+    assert.equal(await power.getAttribute("aria-disabled"), "true");
+    await page.clock.fastForward(2000);
+    assert.equal(await power.getAttribute("aria-disabled"), "false");
+    await power.click();
+    await page.evaluate(() => requests[0].reject());
+    assert.equal(await power.getAttribute("aria-busy"), "true");
+    assert.ok(await page.locator(".e1-error").isHidden());
+    await report(page, t2, "off");
+    assert.equal(await power.getAttribute("aria-busy"), "false");
+    assert.deepEqual(await calls(page), [
+      presetCall(t2, "away"),
+      ["climate", "set_hvac_mode", { hvac_mode: "off" }, { entity_id: t2 }],
+    ]);
   });
 });

@@ -90,6 +90,8 @@ Before using **Set Away preset**, check `away_preset_temperature` on each E1's d
 
 ### Change room settings
 
+The first time beta.3 loads a room, it records the Home Assistant registry identities of its temperature and window sensors. Renaming a registered sensor keeps its place in the list even while the room is disabled. Select replacement devices again. Removing a missing sensor requires confirmation. Removing the last window contact can resume heating immediately. Sensors outside the Home Assistant entity registry are matched by entity name only. Check the selection if you replaced devices before the first run of beta.3.
+
 Open **Settings → Devices & services → Aqara E1** and select the gear next to the room. The entry title includes all thermostat names, for example **Living room · A + B**. A custom room name stays at the beginning.
 
 | Room settings | What you can change |
@@ -149,6 +151,8 @@ When the room schedule is on, choosing **Away** or **Auto** on the card asks you
 
 After a preset or power change, the card waits up to **30 seconds** for the selected E1 to confirm. The icon updates as soon as the reply arrives. The card blocks duplicate commands while waiting. If the command fails, it displays an error and keeps the last confirmed state.
 
+For a temperature change the card waits up to **6 seconds**. If the E1 confirms the target first, you can use the controls again immediately. A missing response does not permanently lock the card. Check the reported target before retrying.
+
 The room schedule stays enabled and keeps its intervals. To resume the current interval, turn heating on, select **Manual** and leave the E1's built-in **Schedule** off. Choosing a preset on the card sends no command to the built-in schedule.
 
 To remove **Auto** from the menu, edit that card, enable **Hide Auto mode** and save. In YAML, set `hide_auto: true`. Auto is visible by default. If a linked E1 or an automation selects Auto, the card still shows Ⓐ and lets you return to Manual.
@@ -201,6 +205,8 @@ The temperatures next to the thermostat names show their manual settings when th
 - The schedule uses the local time and time zone configured in Home Assistant. Home Assistant stores the intervals. If Home Assistant or MQTT stops, a valve may keep its last target. Once communication resumes, the scheduler checks the current interval.
 - You can disable the schedule while an E1 is unavailable. Restoring its manual value requires a connection. Wait for restoration and any ventilation cycle to finish before removing a thermostat.
 
+If an interval ends during a disconnect, allow five seconds for a fresh manual target. For example, with 22.5 °C before the interval and 21 °C during it, a new report of 24 °C takes priority. If the E1 still shows 21 °C, the integration restores 22.5 °C. A manual choice of exactly 21 °C looks identical to the scheduled target.
+
 ## Thermostat synchronization
 
 In **Room settings → Select thermostats**, two independent switches control which changes travel between radiators. Both work in either direction. The primary E1 identifies the room entry. Any E1 in the room can initiate a change.
@@ -210,7 +216,9 @@ In **Room settings → Select thermostats**, two independent switches control wh
 | **Sync target temperature** | A new target from a dial or Home Assistant. For example, when Zigbee2MQTT reports a change to 22.5 °C, the other E1s receive a command for 22.5 °C. Changes in measured room temperature do not alter this target |
 | **Sync heating mode and preset** | Heating on or off (`heat`, `off`) and preset changes (`manual`, `auto`, `away`). Each E1 retains its own Away temperature |
 
-Enabling synchronization preserves the existing settings until the next change. The integration skips unavailable E1s. Once they reconnect, they follow the next change. It filters confirmations of scheduled targets so that temporary values do not replace another E1's manual setting. Changes from other automations can propagate like dial adjustments.
+Enabling synchronization leaves existing targets and modes in place. The integration skips unavailable E1s and filters confirmations of scheduled temperatures. Commands from other automations can propagate like dial adjustments.
+
+**After a disconnect.** For the first five seconds after an E1 becomes available, it can receive changes from another valve, but its own reports stay local. This avoids copying cached values or a delayed preset to other radiators. If you want to change the whole room, use a valve that stayed online or wait five seconds before turning the dial on the returning E1.
 
 Synchronization pauses as soon as a window opens and remains paused until restoration finishes. This lets each radiator return to its own settings.
 
@@ -332,11 +340,15 @@ In the first room, open **Select thermostats → Additional thermostats** and ad
 
 To remove an additional E1, wait for restoration to finish, then deselect it under **Additional thermostats**. The integration requests `internal` on the removed E1. Other room members keep their own configuration.
 
+Keep the room enabled and loaded when removing a valve. If the thermostat has been permanently lost and all three MQTT controls have disappeared from the registry, deselect it and confirm removal in the separate prompt. Leave the confirmation unchecked to cancel. A temporary outage alone does not qualify. Review **Settings → System → Repairs** before reusing a recovered device.
+
 On permanent room deletion the integration checks each device identity and requests the built-in sensor. It restores saved settings only when the temporary change is still identifiable and the window contacts confirm closure. A manual change, an open window or an offline device may prevent restoration. Check **Settings → System → Repairs** for the affected E1 and its saved values. Once the window is closed and the E1 is reachable, check the sensor, preset and target manually. The removed room no longer controls the valve.
 
 ### Replacing a thermostat
 
 Home Assistant may reuse an entity ID such as `climate.t3` after a valve is replaced. Aqara E1 checks the saved MQTT `unique_id` and the associated controls. If the same name points to a different device, the integration pauses commands to that valve. Check **Settings → System → Repairs** and compare the devices in Zigbee2MQTT. If the original valve and its controls return, the integration can resume control without a new setup.
+
+Aqara E1 follows a renamed thermostat, sensor selector or external temperature input by its original MQTT identity. If the available devices change while a setup form is open, reopen the form and check the selection before saving.
 
 Before a planned replacement, finish ventilation, turn off the room schedule and let the E1 return to its manual target.
 

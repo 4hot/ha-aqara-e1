@@ -1141,6 +1141,11 @@ class AqaraE1Card extends HTMLElement {
     this._sync();
   }
 
+  connectedCallback() {
+    // Reusing a card after a dashboard change may not trigger a new hass setter.
+    this._sync();
+  }
+
   disconnectedCallback() {
     this._cancelTurn();
     this._clearPending();
@@ -1164,7 +1169,6 @@ class AqaraE1Card extends HTMLElement {
     return Boolean(
       typeof this._hass.callService === 'function' &&
         !this._pendingMode &&
-        !this._sending &&
         !this._pending &&
         !this._drag,
     );
@@ -1679,7 +1683,7 @@ class AqaraE1Card extends HTMLElement {
     if (
       !control ||
       this._drag ||
-      this._sending ||
+      this._pending?.sending ||
       event.button !== 0 ||
       !event.isPrimary ||
       typeof this._hass.callService !== 'function'
@@ -1749,7 +1753,7 @@ class AqaraE1Card extends HTMLElement {
 
   _adjustWithKey(event) {
     const control = this._temperatureControl;
-    if (!control || this._sending || event.repeat || this._drag) return;
+    if (!control || this._pending?.sending || event.repeat || this._drag) return;
     const increments = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: 5, PageDown: -5 };
     const steps = Object.hasOwn(increments, event.key) ? increments[event.key] : 0;
     if (!steps && event.key !== 'Home' && event.key !== 'End') return;
@@ -1797,7 +1801,7 @@ class AqaraE1Card extends HTMLElement {
 
   async _commitTemperature(value) {
     const control = this._temperatureControl;
-    if (!control || this._sending || typeof this._hass.callService !== 'function') {
+    if (!control || this._pending?.sending || typeof this._hass.callService !== 'function') {
       this._render();
       return;
     }
@@ -1807,9 +1811,10 @@ class AqaraE1Card extends HTMLElement {
       return;
     }
     this._clearPending();
-    const pending = { entity: control.entity, value: target };
+    // A report, timeout or target change can retire this request before
+    // callService resolves. Only the current request may block the dial.
+    const pending = { entity: control.entity, value: target, sending: true };
     this._pending = pending;
-    this._sending = true;
     this._error = false;
     pending.timer = setTimeout(() => {
       if (this._pending !== pending) return;
@@ -1825,13 +1830,11 @@ class AqaraE1Card extends HTMLElement {
         { temperature: pending.value },
         { entity_id: control.entity },
       );
+      pending.sending = false;
     } catch {
-      if (this._pending === pending) {
-        this._clearPending();
-        this._error = 'failed';
-      }
-    } finally {
-      this._sending = false;
+      if (this._pending !== pending) return;
+      this._clearPending();
+      this._error = 'failed';
       this._render();
     }
   }

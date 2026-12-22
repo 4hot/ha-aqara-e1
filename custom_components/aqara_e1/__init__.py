@@ -9,7 +9,7 @@ from hashlib import sha256
 from homeassistant.components import mqtt
 from homeassistant.config_entries import ConfigEntry, ConfigEntryDisabler
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import issue_registry as ir
@@ -26,15 +26,15 @@ from homeassistant.util import dt as dt_util
 from .const import (
     CONF_CLIMATE,
     CONF_EXTRA_THERMOSTATS,
+    CONF_INPUT_BINDINGS,
     CONF_NUMBER,
     CONF_SCHEDULE,
     CONF_SELECT,
-    CONF_TEMPERATURES,
     CONF_UNIQUE_ID,
     CONF_WINDOWS,
     DOMAIN,
 )
-from .discovery import ValveIdentity
+from .discovery import ValveIdentity, bind_inputs, trusted_input
 from .panel import async_setup_panel
 from .removal import async_clear_disabled_issue, async_disable_room, async_release
 from .schedule import (
@@ -231,6 +231,7 @@ class Room:
         self._applied_options = entry.options
         self.temperature = RoomTemperature(entry)
         self._contacts = entry.options[CONF_WINDOWS]
+        self._bindings = entry.options.get(CONF_INPUT_BINDINGS, {})
         self.controllers = {
             controls[CONF_CLIMATE]: E1Controller(
                 hass, entry, key, controls, self.temperature, self.online
@@ -398,7 +399,12 @@ class Room:
             valve = self.controllers[extra[CONF_CLIMATE]]
             async with valve._lock:
                 await async_release(
-                    self.hass, valve.key, extra, extra[CONF_UNIQUE_ID], self._contacts
+                    self.hass,
+                    valve.key,
+                    extra,
+                    extra[CONF_UNIQUE_ID],
+                    self._contacts,
+                    bindings=self._bindings,
                 )
 
         await asyncio.gather(
@@ -411,8 +417,10 @@ class Room:
 
     @callback
     def _connection(self, connected: bool) -> None:
-        self.connected = connected
         self.sync.reset()
+        if connected and not self.connected:
+            self.sync.broker_reconnected()
+        self.connected = connected
         for valve in self.controllers.values():
             valve.feed.reset()
             valve.windows.reset_attempts()
@@ -436,13 +444,10 @@ class Room:
             elif valve.verify_identity(self):
                 self._dispatch(valve)
             return
-        if not old:
-            return
-
-        options = dict(self._entry.options)
-        for key in (CONF_TEMPERATURES, CONF_WINDOWS):
-            options[key] = [new if item == old else item for item in options[key]]
-        self.hass.config_entries.async_update_entry(self._entry, options=options)
+        if not _recover_bindings(self.hass, self._entry):
+            name = old or new
+            if name in self._contacts or name in self.temperature.sources:
+                self._input_changed(name, self.hass.states.get(name))
 
     @callback
     def _apply_renames(self) -> None:
@@ -488,7 +493,11 @@ class Room:
                     self._schedule_deadline()
             self._dispatch(valve)
             return
-        state = event.data.get("new_state")
+        self._input_changed(entity_id, event.data.get("new_state"))
+
+    def _input_changed(self, entity_id: str, state: State | None) -> None:
+        if not trusted_input(self.hass, self._bindings, entity_id):
+            state = None
         if entity_id in self._contacts:
             for valve in self.controllers.values():
                 valve.windows.observe(entity_id, state)
@@ -572,13 +581,12 @@ def _recover_bindings(hass: HomeAssistant, entry: E1Entry) -> bool:
     ):
         return False
     primary, *extras = members
-    if primary == entry.data and extras == entry.options.get(
-        CONF_EXTRA_THERMOSTATS, []
-    ):
-        return False
     options = dict(entry.options)
+    bind_inputs(hass, options)
     if extras:
         options[CONF_EXTRA_THERMOSTATS] = extras
+    if primary == entry.data and options == entry.options:
+        return False
     return hass.config_entries.async_update_entry(entry, data=primary, options=options)
 
 
@@ -641,6 +649,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: E1Entry) -> None:
                 controls,
                 controls.get(CONF_UNIQUE_ID, entry.unique_id),
                 entry.options.get(CONF_WINDOWS, []),
+                bindings=entry.options.get(CONF_INPUT_BINDINGS),
             )
             for key, controls in _members(entry)
         )

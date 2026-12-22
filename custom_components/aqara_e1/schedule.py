@@ -22,7 +22,7 @@ from .discovery import mqtt_sibling
 _LOGGER = logging.getLogger(__name__)
 _C = UnitOfTemperature.CELSIUS
 _CONFIRM_SECONDS = 12
-_RESUME_DELAY = timedelta(seconds=5)
+RESUME_DELAY = timedelta(seconds=5)
 
 
 def empty_schedule() -> dict:
@@ -405,7 +405,7 @@ class ValveSchedule:
         # Allow a fresh MQTT report to follow availability, without sleeping
         # under the valve lock. The room wakes at this deadline.
         if self.resume_at is None:
-            self.resume_at = now + _RESUME_DELAY
+            self.resume_at = now + RESUME_DELAY
         if now < self.resume_at:
             return True
         self._finish_gap()

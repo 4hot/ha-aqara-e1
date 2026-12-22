@@ -48,12 +48,13 @@
     "abort": {
       "already_configured": "A selected thermostat already belongs to a room. Remove it from this selection or edit its existing room.",
       "no_thermostats": "No Aqara E1 thermostats found. Pair the device with Zigbee2MQTT and enable its MQTT climate entity.",
-      "missing_controls": "Enable the climate, Sensor (select) and External temperature input (number) entities for each selected MQTT thermostat."
+      "missing_controls": "Enable the climate, Sensor (select) and External temperature input (number) entities for each selected MQTT thermostat.",
+      "thermostat_changed": "A thermostat was replaced during setup. Start again and select the correct device."
     },
     "error": {
       "missing_controls": "Enable the climate, Sensor (select) and External temperature input (number) entities for each selected MQTT thermostat.",
-      "invalid_temperature": "Select at least one temperature sensor.",
-      "invalid_windows": "Select up to five available window sensors.",
+      "invalid_temperature": "Select at least one external temperature sensor. If a sensor changed, select it again.",
+      "invalid_windows": "Select up to five available window sensors. If a sensor changed, select it again.",
       "duplicate": "Select each sensor and thermostat only once.",
       "whole_minutes": "Enter a whole number of minutes.",
       "already_configured": "A selected thermostat already belongs to a room. Remove it from this selection or edit its existing room.",
@@ -141,12 +142,20 @@
           "confirm": "These thermostats are permanently gone. Remove them from this room."
         },
         "submit": "Save changes"
+      },
+      "confirm_inputs": {
+        "title": "Remove missing sensors?",
+        "description": "These sensors are missing, disabled or have changed identity in Home Assistant. Saving will remove {inputs} from this room. This may change the room temperature reading. Removing the last window contact can resume heating immediately.",
+        "data": {
+          "confirm": "Remove the listed sensors from this room"
+        },
+        "submit": "Save changes"
       }
     },
     "error": {
       "missing_controls": "Enable the climate, Sensor (select) and External temperature input (number) entities for each selected MQTT thermostat.",
-      "invalid_temperature": "Select at least one temperature sensor.",
-      "invalid_windows": "Select up to five available window sensors.",
+      "invalid_temperature": "Select at least one external temperature sensor. If a sensor changed, select it again.",
+      "invalid_windows": "Select up to five available window sensors. If a sensor changed, select it again.",
       "duplicate": "Select each sensor and thermostat only once.",
       "whole_minutes": "Enter a whole number of minutes.",
       "already_configured": "A selected thermostat already belongs to a room. Remove it from this selection or edit its existing room.",
@@ -157,8 +166,8 @@
     },
     "abort": {
       "settings_changed": "This section changed while you were editing it. Reopen the room settings to see the latest values.",
-      "removal_cancelled": "No changes were saved. The thermostats remain in this room.",
-      "room_not_loaded": "Enable the room and wait for it to load before removing a missing thermostat."
+      "removal_cancelled": "No changes were saved.",
+      "room_not_loaded": "Enable the room and let it finish loading before removing a thermostat."
     }
   },
   "entity": {

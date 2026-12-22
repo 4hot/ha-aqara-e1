@@ -1,12 +1,70 @@
 """Resolve the Zigbee2MQTT features belonging to one E1."""
 
 from collections.abc import Mapping
+from hashlib import sha256
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.json import json_bytes
 
-from .const import CONF_CLIMATE, CONF_NUMBER, CONF_SELECT
+from .const import (
+    CONF_CLIMATE,
+    CONF_INPUT_BINDINGS,
+    CONF_NUMBER,
+    CONF_SELECT,
+    CONF_TEMPERATURES,
+    CONF_WINDOWS,
+)
+
+
+def input_identity(item: er.RegistryEntry) -> list[str]:
+    """Track renames without copying external device identifiers into options."""
+    identity = json_bytes([item.platform, item.unique_id, item.device_id])
+    return [item.id, sha256(identity).hexdigest()]
+
+
+def trusted_input(hass: HomeAssistant, bindings: Mapping, name: str) -> bool:
+    """Unregistered helpers still work. A reused registered name is not trusted."""
+    if not (expected := bindings.get(name)):
+        return True
+    item = er.async_get(hass).async_get(name)
+    return bool(item and not item.disabled and input_identity(item) == expected)
+
+
+def bind_inputs(
+    hass: HomeAssistant, options: dict, selected: Mapping | None = None
+) -> None:
+    """Follow a registered input across renames without changing priority."""
+    registry = er.async_get(hass)
+    previous = options.get(CONF_INPUT_BINDINGS, {})
+    updated = {}
+    for key in (CONF_TEMPERATURES, CONF_WINDOWS):
+        if key not in options:
+            continue
+        moved = {}
+        for name in options[key]:
+            expected = (
+                previous.get(name) if not selected or key not in selected else None
+            )
+            if expected:
+                # A room can be disabled or unloaded when the registry changes.
+                item = registry.async_get(expected[0])
+                if item and input_identity(item) == expected:
+                    moved[name] = item.entity_id
+            elif item := registry.async_get(name):
+                expected = input_identity(item)
+            if expected:
+                updated[name] = expected
+        names = [moved.get(name, name) for name in options[key]]
+        if moved and len(names) == len(set(names)):
+            saved = {dest: updated.pop(src) for src, dest in moved.items()}
+            updated.update(saved)
+            options[key] = names
+    if updated:
+        options[CONF_INPUT_BINDINGS] = updated
+    else:
+        options.pop(CONF_INPUT_BINDINGS, None)
 
 
 def mqtt_control_ids(uid: str) -> dict[str, tuple[str, str]]:

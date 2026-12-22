@@ -17,12 +17,13 @@ from homeassistant.helpers.event import async_track_state_change_event
 from .const import (
     CONF_CLIMATE,
     CONF_EXTRA_THERMOSTATS,
+    CONF_INPUT_BINDINGS,
     CONF_SELECT,
     CONF_UNIQUE_ID,
     CONF_WINDOWS,
     DOMAIN,
 )
-from .discovery import mqtt_sibling
+from .discovery import mqtt_sibling, trusted_input
 from .schedule import TemporaryTarget, manual_target, native_state, schedule_store
 from .windows import Snapshot, snapshot_store
 
@@ -84,6 +85,7 @@ async def _handoff(
     record: TemporaryTarget | None,
     target: float | None,
     disabling: ConfigEntry | None,
+    bindings: Mapping | None,
 ) -> bool:
     """Switch probes, then undo only a recognizable temporary intervention."""
 
@@ -98,7 +100,12 @@ async def _handoff(
             available()
             and (probe := _live(hass, source)) is not None
             and probe.state == "internal"
-            and all((s := _live(hass, name)) and s.state == "off" for name in contacts)
+            and all(
+                trusted_input(hass, bindings or {}, name)
+                and (s := _live(hass, name))
+                and s.state == "off"
+                for name in contacts
+            )
             and (not record or native_state(hass, climate) is False)
         )
 
@@ -232,6 +239,7 @@ async def async_disable_room(
                 controls.get(CONF_UNIQUE_ID, entry.unique_id),
                 entry.options[CONF_WINDOWS],
                 disabling=entry,
+                bindings=entry.options.get(CONF_INPUT_BINDINGS),
             )
 
     await asyncio.gather(
@@ -247,6 +255,7 @@ async def async_release(
     contacts: list[str],
     *,
     disabling: ConfigEntry | None = None,
+    bindings: Mapping | None = None,
 ) -> None:
     """Leave no listener running once control passes back to the device."""
     windows, schedule = snapshot_store(hass, key), schedule_store(hass, key)
@@ -274,6 +283,7 @@ async def async_release(
                     record,
                     target,
                     disabling,
+                    bindings,
                 )
     except (TimeoutError, HomeAssistantError, KeyError, ValueError, TypeError):
         # Service exception text may itself contain room identifiers and setpoints.

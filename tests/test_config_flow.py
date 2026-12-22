@@ -3,6 +3,7 @@
 from unittest.mock import Mock, patch
 
 import pytest
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.helpers.entity_registry import RegistryEntryDisabler
 
@@ -334,6 +335,7 @@ async def test_temperature_removed_during_setup(hass, e1):
 
 async def test_extend_legacy_room_and_remove_when_safe(hass, pair):
     entry = MockConfigEntry(
+        state=ConfigEntryState.LOADED,
         domain=DOMAIN,
         unique_id="0x1234_climate_zigbee2mqtt",
         data={
@@ -428,6 +430,7 @@ async def test_preselected_replacement_requires_explicit_rebind(
 ):
     """Changing sync must not adopt a new valve or discard a pending restore."""
     entry = MockConfigEntry(
+        state=ConfigEntryState.LOADED,
         domain=DOMAIN,
         unique_id="0x1234_climate_zigbee2mqtt",
         data={"climate": PRIMARY},
