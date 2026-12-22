@@ -1353,3 +1353,79 @@ describe("Per-valve diagnostics and calibration", () => {
     assert.deepEqual(await calls(page), []);
   });
 });
+
+describe("Commands awaiting device reports", () => {
+  for (const renamed of [false, true]) {
+    for (const field of ["child_lock", "valve_detection"]) {
+      test((renamed ? "Renamed" : "Unchanged") + " pending " + field + " command", async (t) => {
+        const page = await openCard(t);
+        const button = icon(page, field);
+        const source = bindings[field];
+        const target = renamed ? source + "_new" : source;
+        const ref = field + "_ref";
+        const member = { ...bindings, valve_ref: "e1", [ref]: "original" };
+        await report(page, calendar, "on", { members: { [t2]: member } });
+        await button.press("Enter");
+        assert.equal(await button.getAttribute("aria-busy"), "true");
+        if (renamed) {
+          await page.evaluate(({ calendar, t2, field, source, target }) => {
+            const states = structuredClone(hass.states);
+            states[target] = { ...states[source], entity_id: target };
+            delete states[source];
+            states[calendar].attributes.members[t2][field] = target;
+            window.hass = { ...hass, states };
+            card.hass = hass;
+          }, { calendar, t2, field, source, target });
+        }
+        await button.press("Enter");
+        const on = field === "child_lock";
+        assert.deepEqual(await calls(page), [switchCall(source, on)]);
+        await report(page, target, on ? "on" : "off");
+        assert.equal(await button.getAttribute("aria-busy"), "false");
+        await button.press("Enter");
+        assert.deepEqual(await calls(page), [switchCall(source, on), switchCall(target, !on)]);
+        // A new registry entry with the very same name cannot inherit the wait.
+        assert.equal(await button.getAttribute("aria-busy"), "true");
+        await report(page, calendar, "on", {
+          members: { [t2]: { ...member, [field]: target, [ref]: "replacement" } },
+        });
+        assert.equal(await button.getAttribute("aria-busy"), "false");
+      });
+    }
+  }
+
+  for (const gap of [false, true]) {
+    for (const action of ["power", "preset", "child_lock", "valve_detection"]) {
+      test((gap ? "Transient map loss" : "Map intact") + " pending " + action + " command", async (t) => {
+        const page = await openCard(t);
+        const button = action === "power" ? page.locator(".e1-power") : icon(page, action);
+        const member = { ...bindings, valve_ref: "e1" };
+        await report(page, calendar, "on", { members: { [t2]: member } });
+        if (action === "preset") {
+          await requestPreset(page, "away");
+          await confirmPreset(page).click();
+        } else {
+          await button.press("Enter");
+        }
+        assert.equal(await button.getAttribute("aria-busy"), "true");
+        if (gap) {
+          await page.evaluate((calendar) => {
+            const states = { ...hass.states };
+            delete states[calendar];
+            card.hass = { ...hass, states };
+            card.hass = hass;
+          }, calendar);
+        }
+        assert.equal(await button.getAttribute("aria-busy"), "true");
+        await button.press("Enter");
+        assert.ok(await presetMenu(page).isHidden());
+        assert.equal((await calls(page)).length, 1);
+        await report(page, calendar, "on", gap
+          ? { members: { [t2]: { ...member, valve_ref: "replacement" } } }
+          : { entry_id: "another-room" });
+        assert.equal(await button.getAttribute("aria-busy"), "false");
+        assert.equal((await calls(page)).length, 1);
+      });
+    }
+  }
+});

@@ -1,6 +1,7 @@
 """Device controls backed by a single Home Assistant schedule per room."""
 
 import logging
+from hashlib import sha256
 from typing import Any
 
 from homeassistant.components.switch import SwitchEntity
@@ -64,12 +65,21 @@ async def async_setup_entry(
     async_add_entities(switches)
 
 
+def _card_ref(item: er.RegistryEntry) -> str:
+    """Distinguish renames from replacements without publishing MQTT identifiers."""
+    return sha256(f"{item.id}:{item.device_id}".encode()).hexdigest()[:24]
+
+
 def _bindings(registry: er.EntityRegistry, valve: E1Controller) -> dict[str, str]:
     climate = registry.async_get(valve.windows.climate)
     found = {}
+    if climate and climate.device_id:
+        found["valve_ref"] = _card_ref(climate)
     for key, (domain, feature) in _FEATURES.items():
         if entity_id := mqtt_sibling(registry, climate, domain, feature):
             found[key] = entity_id
+            if domain == "switch" and (item := registry.async_get(entity_id)):
+                found[f"{key}_ref"] = _card_ref(item)
     for key in ("mean", "ventilation"):
         entity_id = registry.async_get_entity_id("sensor", DOMAIN, f"{valve.key}_{key}")
         if entity_id and (item := registry.async_get(entity_id)) and not item.disabled:

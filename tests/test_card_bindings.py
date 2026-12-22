@@ -205,6 +205,7 @@ async def test_skip_missing_disabled_and_cross_device_controls(
     await hass.async_block_till_done()
     members = _members(hass, registry, entry)
     assert "child_lock" not in members[FIRST]
+    assert "child_lock_ref" not in members[FIRST]
     assert members[SECOND]["child_lock"] == proper
     for member in members.values():
         assert "battery" not in member
@@ -222,6 +223,8 @@ async def test_card_tracks_registry_changes(hass, mqtt_mock, entity_registry):
     before = _members(hass, registry, entry)
     assert before[SECOND]["child_lock"] == lock
     assert before[FIRST]["valve_detection"] == valve
+    assert before[SECOND]["valve_ref"] != before[FIRST]["valve_ref"]
+    assert before[SECOND]["child_lock_ref"] != before[FIRST]["valve_detection_ref"]
     registry.async_update_entity(lock, new_entity_id="switch.kids_room")
     registry.async_update_entity(valve, disabled_by=RegistryEntryDisabler.USER)
     registry.async_update_entity(
@@ -230,9 +233,22 @@ async def test_card_tracks_registry_changes(hass, mqtt_mock, entity_registry):
     await hass.async_block_till_done()
     after = _members(hass, registry, entry)
     assert after[SECOND]["child_lock"] == "switch.kids_room"
+    assert after[SECOND]["valve_ref"] == before[SECOND]["valve_ref"]
+    assert after[SECOND]["child_lock_ref"] == before[SECOND]["child_lock_ref"]
     assert after[SECOND]["ventilation"] == "sensor.airing"
     assert "valve_detection" not in after[FIRST]
+    assert "valve_detection_ref" not in after[FIRST]
+    # HA restores the same registry entry on rediscovery of a known UID.
+    # Retire this UID first so another entry can reuse the display name.
+    registry.async_update_entity("switch.kids_room", new_unique_id="retired_lock")
     registry.async_remove("switch.kids_room")
     await hass.async_block_till_done()
     assert "child_lock" not in _members(hass, registry, entry)[SECOND]
+    assert "child_lock_ref" not in _members(hass, registry, entry)[SECOND]
+    replacement = _register(hass, registry, SECOND, "child_lock", "kids_room")
+    await hass.async_block_till_done()
+    current = _members(hass, registry, entry)[SECOND]
+    assert current["child_lock"] == replacement == "switch.kids_room"
+    assert current["child_lock_ref"] != before[SECOND]["child_lock_ref"]
+    assert current["valve_ref"] == before[SECOND]["valve_ref"]
     assert await hass.config_entries.async_unload(entry.entry_id)

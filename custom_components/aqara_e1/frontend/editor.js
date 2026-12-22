@@ -2100,8 +2100,8 @@ class ScheduleEditor extends HTMLElement {
     }
   }
 
-  // Keep the WS snapshot on load/save, then watch both entities. A thermostat
-  // can disconnect and return without its Schedule switch changing at all.
+  // Reports can arrive while a load/save is in flight. Check the current
+  // climate and switch before accepting the response as our new baseline.
   updateSwitches(reset = false) {
     if (reset) this.switchStates = new Map();
     let changed = false;
@@ -2125,12 +2125,18 @@ class ScheduleEditor extends HTMLElement {
       const previous = this.switchStates.get(id);
       if (previous?.offline === offline && previous.value === value) continue;
       this.switchStates.set(id, { offline, value });
-      if (reset) continue;
-      member.native = !offline && (value === "on" || value === "off") ? value === "on" : null;
+      const live = !offline && (value === "on" || value === "off") ? value === "on" : null;
+      // On initial disagreement, never infer Off from missing data or hide
+      // an active program. Later reports replace the snapshot as usual.
+      if (!reset) member.native = live;
+      else if (live === null || member.native == null) member.native = null;
+      else member.native = live || member.native;
       changed = true;
     }
     if (!changed) return;
-    this.data.can_enable = this.data.mqtt_connected && this.data.members.every((m) => m.native !== null);
+    this.data.can_enable = (!reset || this.data.can_enable) && this.data.mqtt_connected &&
+      this.data.members.every((m) => m.native !== null);
+    if (reset) return;
     this.feedback = null;
     // Keep the result of a failed save visible even if a late MQTT report arrives.
     if (!this.outcomes && ["native_active", "unavailable"].includes(this.error)) this.error = null;
@@ -2318,7 +2324,7 @@ class ScheduleEditor extends HTMLElement {
     } finally {
       if (id === this.request) {
         this.busy = null;
-        if (this.outcomes) this.updateSwitches();
+        if (this.data) this.updateSwitches();
         this.render();
         if (this.outcomes) this.el("error").scrollIntoView({ block: "nearest" });
       }

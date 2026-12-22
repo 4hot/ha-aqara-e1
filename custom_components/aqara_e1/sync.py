@@ -129,6 +129,7 @@ class RoomSync:
             member: {} for member in members
         }
         self._expected: dict[tuple[str, str], dict[Value, datetime]] = {}
+        self._before_offline: dict[str, dict[str, Value | None]] = {}
         self._away = {member: AwayTransition() for member in members}
         self._resume_at: dict[str, datetime | None] = {}
         self._guards = {name: ValveGuard(hass, name) for name in members}
@@ -156,11 +157,18 @@ class RoomSync:
         if not current or not (item := registry.async_get(current)):
             return ()
         state = self.hass.states.get(current)
-        if item.id != item_id or item.device_id != device_id or not _available(state):
+        if item.id != item_id or item.device_id != device_id:
             return ()
+        previous = self._before_offline.get(name, {})
         return tuple(
-            _Confirmation(key, value, deadline, _value(state, key))
+            _Confirmation(
+                key,
+                value,
+                deadline,
+                _value(state, key) if _available(state) else previous.get(key),
+            )
             for key in self._keys
+            if _available(state) or key in previous
             for value, deadline in self._outstanding(name, key).items()
         )
 
@@ -192,7 +200,7 @@ class RoomSync:
         if pauses:
             self.hass.data.setdefault(_PAUSES, {})[entry_id] = pauses
 
-    def _discard_edits(self, name: str) -> None:
+    def _discard_edits(self, name: str, *, keep_confirmations: bool = False) -> None:
         """Cancel both directions, including edits queued behind a peer lock."""
         self._pending[name].clear()
         for pending in self._pending.values():
@@ -200,8 +208,10 @@ class RoomSync:
                 if origin == name:
                     del pending[key]
         self._away[name].reset()
-        for key in _SERVICES:
-            self._expected.pop((name, key), None)
+        if not keep_confirmations:
+            self._before_offline.pop(name, None)
+            for key in _SERVICES:
+                self._expected.pop((name, key), None)
 
     def start(
         self, changed: Callable[[str], None], entry_id: str
@@ -228,16 +238,19 @@ class RoomSync:
                 # Keep the original deadline, even across repeated reloads.
                 # A changed value already present at setup can be an answer
                 # received during the gap. Do not mask a later user edit.
-                if _available(state) and not self._paused():
-                    for ack in pause.confirmations:
-                        if ack.deadline <= now or ack.field not in self._keys:
-                            continue
-                        if (
-                            ack.value != ack.previous
-                            and _value(state, ack.field) == ack.value
-                        ):
-                            continue
-                        self._outstanding(name, ack.field)[ack.value] = ack.deadline
+                for ack in pause.confirmations:
+                    if ack.deadline <= now or ack.field not in self._keys:
+                        continue
+                    if not _available(state):
+                        self._before_offline.setdefault(name, {})[ack.field] = (
+                            ack.previous
+                        )
+                    elif (
+                        ack.value != ack.previous
+                        and _value(state, ack.field) == ack.value
+                    ):
+                        continue
+                    self._outstanding(name, ack.field)[ack.value] = ack.deadline
                 # Only a previously live E1 can be returning from an outage.
                 # A room reload must neither restart the grace period nor
                 # apply one to a newly discovered thermostat's first edit.
@@ -283,6 +296,7 @@ class RoomSync:
             changes.clear()
         if not keep_confirmations:
             self._expected.clear()
+            self._before_offline.clear()
         for transition in self._away.values():
             transition.reset()
 
@@ -301,6 +315,28 @@ class RoomSync:
             if deadline <= now:
                 del outstanding[value]
         return outstanding
+
+    def _acknowledge_paused(
+        self, source: str, old: State | None, new: State | None
+    ) -> None:
+        """Consume replies even while mirroring is paused, once per changed field."""
+        if not _available(new):
+            if _available(old):
+                self._before_offline[source] = {
+                    key: _value(old, key)
+                    for key in self._keys
+                    if self._outstanding(source, key)
+                }
+            return
+        # A reply received offline can first become visible on reconnect.
+        previous = self._before_offline.pop(source, {})
+        for key in self._keys:
+            value = _value(new, key)
+            before = _value(old, key) if _available(old) else previous.get(key)
+            # A cached Heat accompanying a sensor update is not the answer
+            # to the second of two still outstanding Off and Heat commands.
+            if value is not None and value != before:
+                self._outstanding(source, key).pop(value, None)
 
     @property
     def deadlines(self) -> Iterator[datetime | None]:
@@ -364,7 +400,8 @@ class RoomSync:
                 self._minimum_until.pop(source, None)
             else:
                 self._paused_minimum(source, old, new)
-            self.reset()
+                self._acknowledge_paused(source, old, new)
+            self.reset(keep_confirmations=not ventilating)
             schedule.observe(old, new, paused=True)
             return set()
         if not _available(old) or not _available(new):
@@ -372,9 +409,10 @@ class RoomSync:
                 self._last_manual[source] = _setpoint(new)
             elif source in self._resume_at:
                 self._paused_minimum(source, old, new)
-            # A brief outage does not disprove a sudden minimum. Keep only
-            # its original deadline, never the held dial command.
-            self._discard_edits(source)
+            self._acknowledge_paused(source, old, new)
+            # Discard unsent edits, but keep the original minimum deadline
+            # and filters for commands already sent before the outage.
+            self._discard_edits(source, keep_confirmations=True)
             schedule.observe(old, new, paused=True)
             return set()
 
@@ -388,8 +426,7 @@ class RoomSync:
             ):
                 # A live peer can still initiate a split Away handoff.
                 transition.observe(self.hass, old, new, expected=False)
-            for key in self._keys:
-                self._outstanding(source, key).pop(_value(new, key), None)
+            self._acknowledge_paused(source, old, new)
             schedule.observe(old, new, paused=True)
             return set()
         self._resume_at.pop(source, None)
@@ -547,12 +584,11 @@ class RoomSync:
                 and not self.isolated(target)
                 and _available(self.hass.states.get(target))
             ):
-                if "temperature" in changes and (
-                    self._away[target].dial_from or target in self._minimum_until
-                ):
-                    # This edit is newer than the unconfirmed dial report.
+                if "temperature" in changes and self._away[target].dial_from:
+                    # Supersede the held dial edit. A request to change the
+                    # target cannot prove the valve has left its minimum.
+                    # observe() clears the Off guard on a live change or expiry.
                     self._away[target].reset()
-                    self._minimum_until.pop(target, None)
                 self._pending[target].update(
                     {key: (source, value) for key, value in changes.items()}
                 )
@@ -663,7 +699,7 @@ class RoomSync:
             if key not in pending:
                 continue
             if self._paused():
-                self.reset()
+                self.reset(keep_confirmations=True)
                 return
             origin, value = pending.pop(key)
             if self.isolated(target):

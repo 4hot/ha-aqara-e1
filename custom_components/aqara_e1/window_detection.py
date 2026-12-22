@@ -34,6 +34,7 @@ _SEND_SECONDS = 5
 _CONFIRM_SECONDS = 15
 _LATE_SECONDS = 60
 _PENDING = HassKey[dict[str, Callable[[], None]]](f"{DOMAIN}.detector_returns")
+type PendingOff = tuple[dict[str, str], datetime]
 
 
 @contextmanager
@@ -151,7 +152,7 @@ class WindowOverride:
         self._legacy = CONF_PROTECTION not in entry.options
         self._store = _store(hass, key)
         self._saved = self._record = None
-        self._pending: tuple[dict, datetime] | None = None
+        self.pending_off: PendingOff | None = None
         self._context: Context | None = None
 
     async def async_load(self):
@@ -164,22 +165,35 @@ class WindowOverride:
         """Called synchronously just before sending turn_off to a live ON switch."""
         self._context = Context()
         if self._record is None and (identity := _identity(self.hass, self.uid, name)):
-            self._pending = (identity, dt_util.utcnow() + timedelta(seconds=30))
+            self.pending_off = (identity, dt_util.utcnow() + timedelta(seconds=30))
         return self._context
 
     def cancel(self):
-        self._pending = None
+        self.pending_off = None
+
+    def expecting_off(self, name: str) -> bool:
+        """A renamed control may acknowledge the same, still-live OFF request."""
+        if not self.active or not self.pending_off:
+            return False
+        identity, until = self.pending_off
+        return (
+            self._record is None
+            and dt_util.utcnow() <= until
+            and identity == _identity(self.hass, self.uid, name)
+        )
 
     def edited(self, context: Context):
         # Even another turn_off while already off expresses independent intent.
         if self.active and (not self._context or context.id != self._context.id):
-            self._pending = None
+            self.cancel()
             self._record = {"skip": True}
 
     async def async_keep_edits(self, switches: set[str]) -> None:
         """Veto a later return if the user intervened during snapshot I/O."""
-        switch = self._saved.get("switch") if self._saved else None
+        original = self._saved or (self.pending_off[0] if self.pending_off else None)
+        switch = original.get("switch") if original else None
         if isinstance(switch, str) and switch in switches:
+            self.cancel()
             self._record = {"skip": True}
             await self.async_flush()
 
@@ -188,15 +202,12 @@ class WindowOverride:
             return
         value = _live(self.hass, name)
         if value == "off" and self._record is None:
-            if self._pending:
-                identity, until = self._pending
+            if self.pending_off:
                 if not report:
                     return
-                if dt_util.utcnow() <= until and identity == _identity(
-                    self.hass, self.uid, name
-                ):
-                    self._record = identity
-            self._pending = None
+                if self.expecting_off(name):
+                    self._record = self.pending_off[0]
+            self.cancel()
             # This includes installations already OFF before upgrading.
             if self._record is None:
                 self._record = {"skip": True}
@@ -362,6 +373,10 @@ async def async_release_detector(
         return
 
     registry = er.async_get(hass)
+    if uid:
+        # Storage I/O above can span a rename. Resolve again, then check the
+        # original registry IDs both before dispatch and on the live reply.
+        climate = registry.async_get_entity_id("climate", "mqtt", uid) or climate
     name = mqtt_sibling(
         registry, registry.async_get(climate), "switch", "switch_window_detection"
     )
@@ -370,8 +385,9 @@ async def async_release_detector(
         return bool(
             mqtt.is_connected(hass)
             and owns()
-            and _live(hass, climate) in ("heat", "off")
             and _identity(hass, uid, candidate) == data
+            and (current := registry.async_get(data["climate"]))
+            and _live(hass, current.entity_id) in ("heat", "off")
         )
 
     if not name or not valid(name) or _live(hass, name) not in ("on", "off"):

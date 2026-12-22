@@ -407,7 +407,7 @@ class Room:
         # first storage read. Listen now, before starting reconciliation.
         for valve in valves:
             self._entry.async_on_unload(
-                valve.recovery.watch_requests(pending.get(valve.key, {}))
+                valve.recovery.watch_requests(pending.get(valve.key))
             )
         # A repeated OFF produces no state change. Keep observing commands
         # until the regular per-valve listeners can take over synchronously.
@@ -491,9 +491,15 @@ class Room:
                     return (
                         entry is self._entry
                         and entry.disabled_by is None
-                        and valve.identity.matches()
+                        and ValveIdentity(
+                            self.hass, valve.identity.resolved(), uid
+                        ).matches()
                         and not controls_detector(entry.options, uid)
-                        and any(key == valve.key for key, _ in _members(entry))
+                        and any(
+                            key == valve.key
+                            and controls.get(CONF_UNIQUE_ID, entry.unique_id) == uid
+                            for key, controls in _members(entry)
+                        )
                     )
 
                 await async_release_detector(
@@ -534,7 +540,7 @@ class Room:
 
     @callback
     def _connection(self, connected: bool) -> None:
-        self.sync.reset()
+        self.sync.reset(keep_confirmations=True)
         if connected and not self.connected:
             self.sync.broker_reconnected()
         self.connected = connected
@@ -624,7 +630,8 @@ class Room:
             for valve in self.controllers.values():
                 valve.windows.observe(entity_id, state)
             if self._sync_paused():
-                self.sync.reset()
+                # The contact can close before any ventilation command.
+                self.sync.reset(keep_confirmations=True)
         else:
             self.temperature.observe(entity_id, state, dt_util.utcnow())
         self._schedule_deadline()

@@ -1243,12 +1243,8 @@ class AqaraE1Card extends HTMLElement {
 
   setConfig(config) {
     if (this._config?.climate_entity !== config.climate_entity) {
-      this._cancelTurn();
-      this._clearPending();
-      this._clearPendingMode();
-      this._resetIcons();
+      this._resetTarget();
       this._detailsOpen = false;
-      this._error = false;
     }
     this._config = config;
     this._surface.style.setProperty(
@@ -1269,10 +1265,17 @@ class AqaraE1Card extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this._resetTarget();
+  }
+
+  _resetTarget() {
     this._cancelTurn();
     this._clearPending();
     this._clearPendingMode();
+    for (const field of this._switches.keys()) this._clearSwitch(field);
     this._resetIcons();
+    this._owner = undefined;
+    this._error = false;
   }
 
   get _temperatureControl() {
@@ -1570,7 +1573,6 @@ class AqaraE1Card extends HTMLElement {
     this._cancelHold();
     this._held = false;
     this._hideTooltip(this._hint);
-    for (const field of this._switches.keys()) this._clearSwitch(field);
   }
 
   _moreInfo(entityId) {
@@ -1715,7 +1717,9 @@ class AqaraE1Card extends HTMLElement {
       typeof this._hass.callService !== 'function'
     )
       return;
-    const pending = { entity, value: !current };
+    // Only the role and registry reference follow a rename. Never queue a
+    // second service call, and never write to a remembered entity ID.
+    const pending = { ref: state.member[field + '_ref'], value: !current };
     const fail = () => {
       if (this._switches.get(field) !== pending) return;
       this._clearSwitch(field);
@@ -1737,6 +1741,18 @@ class AqaraE1Card extends HTMLElement {
     if (!this._hass || !this._config) return;
     const previous = this._state;
     this._state = aqaraState(this._hass, this._config, previous?.roomId);
+    // The room switch disappears briefly during a reload. Keep the original
+    // deadlines across that gap, but discard waits on a different room or E1.
+    if (this._state) {
+      const { room, roomId, member, climate } = this._state;
+      const entry = room.entry_id ?? roomId;
+      const valve = member.valve_ref;
+      const owner = this._owner;
+      if (owner && (owner.entry !== entry || owner.climate !== climate || owner.valve !== valve)) {
+        this._resetTarget();
+      }
+      this._owner = { entry, climate, valve };
+    }
     if (this._healthDialog?.open && (!this._canCalibrate(this._state) ||
         this._state?.room.entry_id !== previous?.room.entry_id || this._state?.reason !== previous?.reason ||
         this._state?.member.calibration_revision !== previous?.member.calibration_revision))
@@ -1757,13 +1773,13 @@ class AqaraE1Card extends HTMLElement {
     if (!this._state) {
       this._cancelTurn();
       this._clearPending();
-      this._clearPendingMode();
       this._name.textContent = AQARA_TEXT[aqaraLocale(this._hass, this._config)].select;
       this._details.hidden = this._errorElement.hidden = true;
       return;
     }
     for (const [field, pending] of this._switches) {
-      if (this._state.sources[field] !== pending.entity || this._state.icons[field] === pending.value) {
+      if (!this._state.sources[field]) continue;
+      if (this._state.member[field + '_ref'] !== pending.ref || this._state.icons[field] === pending.value) {
         this._clearSwitch(field);
       }
     }

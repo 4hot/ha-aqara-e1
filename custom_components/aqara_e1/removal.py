@@ -271,7 +271,9 @@ async def async_release(
         key,
         uid,
         climate,
-        lambda: _devices(hass, uid, disabling) == (climate, source),
+        # Recheck ownership after renames. The handoff independently requires
+        # the very same climate, device and switch registry IDs.
+        lambda: _devices(hass, uid, disabling) is not None,
         edited=edited,
     )
     saved = record = target = None

@@ -463,3 +463,45 @@ test("a lost input is named and cancelling its removal sends no confirmation", a
   assert.equal(await page.evaluate(() => calls.length), 2);
   assert.ok(await page.locator("#e1-save").isEnabled());
 });
+
+for (const during of [false, true]) {
+  for (const kind of ["assumed_state", "restored", "unknown", "unavailable", "on"]) {
+    test("Native " + kind + (during ? " while reloading" : " after reload"), async (t) => {
+      const page = await open(t, { step: 3 });
+      await page.evaluate(({ kind, during }) => {
+        const original = hass.callWS;
+        const uncertain = kind === "assumed_state" || kind === "restored";
+        window.changeNative = () => {
+          const state = uncertain ? { state: "off", attributes: { [kind]: true } } : { state: kind };
+          window.hass = { ...hass, states: { ...hass.states, "switch.t3": state } };
+          editor.hass = hass;
+        };
+        hass.callWS = async (message) => {
+          const snapshot = await original(message);
+          if (during) changeNative();
+          return snapshot;
+        };
+      }, { kind, during });
+      await page.locator("#e1-add").click();
+      page.once("dialog", (dialog) => dialog.accept());
+      await page.locator("#e1-reload").click();
+      await page.locator("#e1-rows>.empty").waitFor({ state: "visible" });
+      await page.locator("#e1-add").click();
+      if (!during) await page.evaluate(() => changeNative());
+      await page.locator("#e1-enabled").check();
+      const save = page.locator("#e1-save");
+      const warning = page.locator("#e1-warning");
+      assert.equal(await save.isDisabled(), kind !== "on");
+      assert.match(await warning.innerText(), kind === "on" ? /t3 .*turns off Schedule/ : /t3 .*unavailable/);
+      // A fresh confirmed Off recovers the open draft without a second reload.
+      await page.evaluate(() => {
+        hass.states["switch.t3"] = { state: "off" };
+        editor.hass = hass;
+      });
+      assert.ok(await save.isEnabled());
+      assert.ok(await warning.isHidden());
+      assert.equal(await page.locator("#e1-rows>div").count(), 1);
+      assert.equal(await page.evaluate(() => calls.length), 2);
+    });
+  }
+}

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from homeassistant.components import mqtt, persistent_notification
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import EVENT_CALL_SERVICE
 from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.exceptions import HomeAssistantError
@@ -31,7 +31,7 @@ from .protection import member_policy, protection_options
 from .schedule import native_state
 from .switch_targets import async_targeted_switches, switch_command
 from .temperature import TemperatureFeed
-from .window_detection import FIELD, WindowOverride
+from .window_detection import FIELD, PendingOff, WindowOverride
 
 _LOGGER = logging.getLogger(__name__)
 _SWITCHES = ("child_lock", "window_detection", "valve_detection", "schedule")
@@ -47,10 +47,20 @@ class _Confirmation:
 
 
 type _Pending = dict[str, _Confirmation]
-_RELOAD = HassKey[dict[str, dict[str, _Pending]]](f"{DOMAIN}.switch_confirmations")
 
 
-def take_confirmations(hass: HomeAssistant, entry_id: str) -> dict[str, _Pending]:
+@dataclass(frozen=True)
+class _Reload:
+    """Keep automatic detector requests separate from manual switch changes."""
+
+    manual: _Pending
+    detector: PendingOff | None
+
+
+_RELOAD = HassKey[dict[str, dict[str, _Reload]]](f"{DOMAIN}.switch_confirmations")
+
+
+def take_confirmations(hass: HomeAssistant, entry_id: str) -> dict[str, _Reload]:
     """Consume once, discarding entries for removed E1s on reload or removal."""
     return hass.data.get(_RELOAD, {}).pop(entry_id, {})
 
@@ -67,8 +77,11 @@ def save_confirmations(
             for field, request in valve._requests.items()
             if request.until >= now
         }
-        if requests:
-            pending[valve.detector.key] = requests
+        detector = valve.detector.pending_off
+        if detector and detector[1] < now:
+            detector = None
+        if requests or detector:
+            pending[valve.detector.key] = _Reload(requests, detector)
     if pending:
         hass.data.setdefault(_RELOAD, {})[entry_id] = pending
 
@@ -137,9 +150,12 @@ class ValveRecovery:
                 k: data[k] for k in _SWITCHES if data.get(k) in ("on", "off")
             }
 
-    def watch_requests(self, pending: _Pending) -> Callable[[], None]:
+    def watch_requests(self, pending: _Reload | None) -> Callable[[], None]:
         """Watch once per valve, including the time spent loading snapshots."""
-        self._requests = pending
+        if pending:
+            self._requests = pending.manual
+            if self.detector.active:
+                self.detector.pending_off = pending.detector
         return self.hass.bus.async_listen(
             EVENT_CALL_SERVICE, self._requested, event_filter=switch_command
         )
@@ -212,6 +228,19 @@ class ValveRecovery:
             name = controls.get(field)
             old = self._controls.get(field)
             if name == old:
+                continue
+            if (
+                field == FIELD
+                and name
+                and old == renamed_from
+                and self.detector.expecting_off(name)
+                and (state := self.hass.states.get(name))
+                and self._read(name) in ("on", "off")
+            ):
+                # The same E1 may have answered during the room reload.
+                if old:
+                    self._renamed[field] = state
+                self.detector.observe(name, report=True)
                 continue
             if (
                 name
@@ -288,10 +317,17 @@ class ValveRecovery:
             self.detector.edited(event.context)
             self._wake()
 
+        # A settings save stops the old controller before the last snapshot
+        # flush. Keep observing authenticated changes until HA detaches us.
+        observing = (
+            event.context.user_id is not None
+            and self._entry.state is ConfigEntryState.UNLOAD_IN_PROGRESS
+            and self._entry.disabled_by is None
+        )
         if (
             (self._incident and not event.context.user_id)
             or not self._enabled
-            or not self._live()
+            or not self._live(observing=observing)
             or (self._guard and self._guard.active)
         ):
             return
@@ -339,10 +375,14 @@ class ValveRecovery:
                     break
         self._wake()
 
-    def _live(self) -> bool:
+    def _live(self, *, observing: bool = False) -> bool:
         state = self.hass.states.get(self.climate)
         return bool(
-            (mqtt.is_connected(self.hass) if self._guard is None else self._online())
+            (
+                mqtt.is_connected(self.hass)
+                if observing or self._guard is None
+                else self._online()
+            )
             and self.feed.identity.matches()
             and state
             and state.state in ("heat", "off")
@@ -367,7 +407,11 @@ class ValveRecovery:
         """Remember a short outage even if both events precede our next task."""
         available = self._live()
         if self._available != available:
-            if not available and self._online() and self._requests:
+            if (
+                not available
+                and self._online()
+                and (self._requests or self.detector.pending_off)
+            ):
                 # The old entity can disappear before the registry rename
                 # triggers the room reload. A verified move of this same E1
                 # does not invalidate its switch replies. Never use these
