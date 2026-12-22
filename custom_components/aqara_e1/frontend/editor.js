@@ -1470,7 +1470,8 @@ function roomReading(state) {
     case "°C":
       break;
     case "°F":
-      v = ((v - 32) * 5) / 9;
+      // Use HA's conversion order to avoid moving a reading across a rounding boundary.
+      v = (v - 32) / 1.8;
       break;
     case "K":
       v -= 273.15;
@@ -1479,6 +1480,28 @@ function roomReading(state) {
       return null;
   }
   return v >= 0 && v <= 55 ? v : null;
+}
+
+function roomMean(readings) {
+  if (!readings.length) return null;
+  // Match statistics.fmean. Older WebViews need compensated summation.
+  if (Math.sumPrecise) return Math.sumPrecise(readings) / readings.length;
+  let sum = 0;
+  let correction = 0;
+  for (const value of readings) {
+    const next = sum + value;
+    correction += sum >= value ? sum - next + value : value - next + sum;
+    sum = next;
+  }
+  return (sum + correction) / readings.length;
+}
+
+function roundReading(value) {
+  if (!Number.isFinite(value)) return null;
+  // For round(value, 1), only .25 and .75 are exact binary ties. Choose the
+  // even tenth there. Otherwise toFixed rounds the original double directly.
+  if (Math.abs(value % 0.5) === 0.25) return Math.round(value * 5) / 5;
+  return Number(value.toFixed(1));
 }
 
 // The room owns one draft alongside the existing schedule draft. Navigation never saves.
@@ -1923,15 +1946,13 @@ class RoomSettings {
         if (v !== null) readings.push(v);
         out.textContent = this.p.temperature(v);
       } else {
-        out.textContent = state?.state === "on" ? this.t.open : state?.state === "off" ? this.t.closed : "—";
+        const contact = state?.attributes?.restored ? null : state?.state;
+        out.textContent = contact === "on" ? this.t.open : contact === "off" ? this.t.closed : "—";
       }
     }
     if (this.step === 1 && this.measure) {
-      const v =
-        this.settings.temperature_mode === "priority"
-          ? readings[0]
-          : readings.reduce((a, b) => a + b, 0) / readings.length;
-      this.measure.textContent = this.p.temperature(Math.round(v * 10) / 10);
+      const v = this.settings.temperature_mode === "priority" ? readings[0] : roomMean(readings);
+      this.measure.textContent = this.p.temperature(roundReading(v));
     }
   }
   protection() {
@@ -2095,7 +2116,7 @@ class ScheduleEditor extends HTMLElement {
       const id = member.native_entity_id;
       if (!id) continue;
       const state = this._hass.states?.[id];
-      const value = state?.attributes?.restored ? null : state?.state;
+      const value = state?.attributes?.restored || state?.attributes?.assumed_state ? null : state?.state;
       if (!reset && value === this.switchStates.get(id)) continue;
       this.switchStates.set(id, value);
       const native = value === "on" ? true : value === "off" ? false : null;

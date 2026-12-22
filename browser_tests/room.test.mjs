@@ -318,6 +318,68 @@ test("reordering by keyboard and live sensor fallback preserve draft readings", 
   ]);
 });
 
+test("room preview waits for a live contact even when the restored value is unchanged", async (t) => {
+  const page = await open(t, { step: 2 });
+  await page.locator('[name="windows"]').selectOption("binary_sensor.w0");
+  const output = page.locator('[data-reading="binary_sensor.w0"]');
+  for (const [state, expected] of [["off", "Closed"], ["on", "Open"]]) {
+    for (const restored of [true, false]) {
+      await page.evaluate(({ state, restored }) => {
+        hass.states["binary_sensor.w0"] = { state, attributes: { restored } };
+        editor.hass = hass;
+      }, { state, restored });
+      assert.equal(await output.innerText(), restored ? "—" : expected);
+    }
+  }
+});
+
+test("room preview requires a confirmed native Schedule report before enabling a plan", async (t) => {
+  const page = await open(t, { step: 3 });
+  await page.locator("#e1-add").click();
+  await page.locator("#e1-enabled").check();
+  const save = page.locator("#e1-save");
+  for (const state of ["off", "on"]) {
+    for (const attributes of [{ assumed_state: true }, {}, { restored: true }, {}]) {
+      await page.evaluate(({ state, attributes }) => {
+        hass.states["switch.t3"] = { state, attributes };
+        editor.hass = hass;
+      }, { state, attributes });
+      const waiting = !!(attributes.assumed_state || attributes.restored);
+      assert.equal(await save.isDisabled(), waiting);
+      if (waiting) assert.match(await page.locator("#e1-warning").innerText(), /t3 .*unavailable/);
+    }
+  }
+  assert.equal(await page.evaluate(() => calls.length), 1);
+});
+
+test("room preview rounds the final Celsius reading like the Python controller", async (t) => {
+  const page = await open(t, { step: 1 });
+  const result = page.locator(".room-form .apart output").first();
+  const preview = async (values, expected) => {
+    await page.evaluate((values) => {
+      ["sensor.first", "sensor.second", "sensor.third"].forEach((id, i) => {
+        const [value, unit = "°C"] = values[i] ?? ["unavailable"];
+        hass.states[id] = { state: String(value), attributes: { unit_of_measurement: unit } };
+      });
+      editor.hass = hass;
+    }, values);
+    assert.equal(await result.innerText(), expected + " °C");
+  };
+  await preview([[20], [20.5]], 20.2);
+  await preview([[20.5], [21]], 20.8);
+  await preview([[20], [68.9, "°F"]], 20.2);
+  await page.locator('[name="temperature_sensors"]').selectOption("sensor.third");
+  await preview([[20], [20.05], [20.4]], 20.2);
+  // An older WebView must produce the same result without Math.sumPrecise.
+  await page.evaluate(() => { delete Math.sumPrecise; });
+  await preview([[20.4], [20.05], [20]], 20.2);
+  await page.locator('[data-group="temperature_mode"] button').last().click();
+  await preview([[20.25], [22]], 20.2);
+  await preview([[20.15], [22]], 20.1);
+  await preview([[20.25001], [22]], 20.3);
+  await preview([[-0.25], [65.39, "°F"]], 18.6);
+});
+
 test("a saved room that failed to load is only reloaded, never created twice", async (t) => {
   const page = await open(t, { error: { code: "reload_failed", entry_id: "room42" }, entry: "new" });
   await page.locator('[name="thermostats"]').selectOption(ids[0]);

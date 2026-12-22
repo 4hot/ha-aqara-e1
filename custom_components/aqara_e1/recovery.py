@@ -1,7 +1,8 @@
 """Recover per-device E1 settings from confirmed reports, never from their names."""
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from homeassistant.components import persistent_notification
@@ -14,8 +15,16 @@ from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.translation import async_get_translations
 from homeassistant.util import dt as dt_util
+from homeassistant.util.hass_dict import HassKey
 
-from .const import CONF_SCHEDULE, CONF_WINDOWS, DOMAIN
+from .const import (
+    CONF_CLIMATE,
+    CONF_NUMBER,
+    CONF_SCHEDULE,
+    CONF_SELECT,
+    CONF_WINDOWS,
+    DOMAIN,
+)
 from .discovery import mqtt_sibling
 from .guard import ValveGuard
 from .protection import member_policy, protection_options
@@ -26,6 +35,42 @@ from .window_detection import FIELD, WindowOverride
 
 _LOGGER = logging.getLogger(__name__)
 _SWITCHES = ("child_lock", "window_detection", "valve_detection", "schedule")
+
+
+@dataclass(frozen=True)
+class _Confirmation:
+    """Only an expectation, never an instruction to send a switch command."""
+
+    value: str
+    until: datetime
+    recipient: tuple[str, str, str, str]
+
+
+type _Pending = dict[str, _Confirmation]
+_RELOAD = HassKey[dict[str, dict[str, _Pending]]](f"{DOMAIN}.switch_confirmations")
+
+
+def take_confirmations(hass: HomeAssistant, entry_id: str) -> dict[str, _Pending]:
+    """Consume once, discarding entries for removed E1s on reload or removal."""
+    return hass.data.get(_RELOAD, {}).pop(entry_id, {})
+
+
+def save_confirmations(
+    hass: HomeAssistant, entry_id: str, valves: Iterable["ValveRecovery"]
+) -> None:
+    """Retain only live expectations across a room reload in this HA process."""
+    now = dt_util.utcnow()
+    pending = {}
+    for valve in valves:
+        requests = {
+            field: request
+            for field, request in valve._requests.items()
+            if request.until >= now
+        }
+        if requests:
+            pending[valve.detector.key] = requests
+    if pending:
+        hass.data.setdefault(_RELOAD, {})[entry_id] = pending
 
 
 def recovery_store(hass: HomeAssistant, key: str) -> Store:
@@ -66,7 +111,7 @@ class ValveRecovery:
         self._controls: dict[str, str] = {}
         self._memory: dict[str, str] = {}
         self._edits: dict[str, tuple[str, datetime]] = {}
-        self._requests: dict[str, tuple[str, datetime, str]] = {}
+        self._requests: _Pending = {}
         self._issued: set[str] = set()
         self._due: datetime | None = None
         self._attempts: dict[str, int] = {}
@@ -91,12 +136,28 @@ class ValveRecovery:
                 k: data[k] for k in _SWITCHES if data.get(k) in ("on", "off")
             }
 
-    def start(self, guard: ValveGuard, wake: Callable[[], None]) -> Callable[[], None]:
+    def start(
+        self, guard: ValveGuard, wake: Callable[[], None], pending: _Pending
+    ) -> Callable[[], None]:
         """Resolve optional MQTT siblings on startup and after discovery or renames."""
         self._guard = guard
         self._wake = wake
         self._available = self._live()
         self._bind()
+        # Initial binding resets a switch's previous requests. Restore only
+        # those for the very same controls, keeping the original deadline.
+        if pending and self._available:
+            now = dt_util.utcnow()
+            for field, request in pending.items():
+                if (
+                    request.until >= now
+                    and (name := self._controls.get(field))
+                    and self.policy[field] == "remember"
+                    and not (field == "schedule" and self._owns_schedule())
+                    and self._read(name) in ("on", "off")
+                    and self._recipient(name) == request.recipient
+                ):
+                    self._requests[field] = request
         cancel = self.hass.bus.async_listen(
             er.EVENT_ENTITY_REGISTRY_UPDATED, self._registry_changed
         )
@@ -166,23 +227,33 @@ class ValveRecovery:
             self._retry_at[field] = dt_util.utcnow() + self._delay
             self._failed.discard(field)
 
+    def _recipient(self, name: str) -> tuple[str, str, str, str] | None:
+        """Bind a pending confirmation to a valve and switch, not their names."""
+        registry = self.feed.identity.registry
+        climate = registry.async_get(self.climate)
+        switch = registry.async_get(name)
+        if (
+            not climate
+            or not climate.device_id
+            or climate.unique_id != self._uid
+            or not switch
+            or switch.device_id != climate.device_id
+        ):
+            return None
+        return climate.id, climate.unique_id, climate.device_id, switch.id
+
     async def _requested(self, event) -> None:
         """Track HA's selected switches. Remember a change only on MQTT confirmation."""
         if not self._controls:
             return
         # A permission lookup may yield while an entity_id is being reused.
-        registry = self.feed.identity.registry
         recipients = {
-            name: item.id
+            name: recipient
             for name in self._controls.values()
-            if (item := registry.async_get(name))
+            if (recipient := self._recipient(name))
         }
         names = await async_targeted_switches(self.hass, event, set(recipients))
-        names = {
-            name
-            for name in names
-            if (item := registry.async_get(name)) and item.id == recipients[name]
-        }
+        names = {name for name in names if self._recipient(name) == recipients[name]}
         if not names:
             return
         if self.detector.active and self._controls.get(FIELD) in names:
@@ -211,7 +282,7 @@ class ValveRecovery:
                 target = "off" if current == "on" else "on"
             self._requests.pop(field, None)
             if target and target != current:
-                self._requests[field] = (
+                self._requests[field] = _Confirmation(
                     target,
                     dt_util.utcnow() + timedelta(seconds=30),
                     recipients[name],
@@ -264,6 +335,18 @@ class ValveRecovery:
         """Remember a short outage even if both events precede our next task."""
         available = self._live()
         if self._available != available:
+            if not available and self._online() and self._requests:
+                # The old entity can disappear before the registry rename
+                # triggers the room reload. A verified move of this same E1
+                # does not invalidate its switch replies. Never use these
+                # resolved names to issue commands from the old controller.
+                moved = self.feed.identity.resolved()
+                if (
+                    moved[CONF_CLIMATE] != self.climate
+                    or moved[CONF_SELECT] != self.feed.select
+                    or moved[CONF_NUMBER] != self.feed.number
+                ) and self._read(moved[CONF_CLIMATE]) in ("heat", "off"):
+                    return
             self._available = available
             self.arm()
 
@@ -345,10 +428,9 @@ class ValveRecovery:
             request = self._requests.get(field)
             confirmed = (
                 request
-                and request[0] == value
-                and now <= request[1]
-                and (item := self.feed.identity.registry.async_get(name))
-                and item.id == request[2]
+                and request.value == value
+                and now <= request.until
+                and self._recipient(name) == request.recipient
             )
             if (self._incident or field in self._attempts) and not confirmed:
                 continue

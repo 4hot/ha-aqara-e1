@@ -37,7 +37,12 @@ from .const import (
 )
 from .discovery import ValveIdentity, bind_inputs, trusted_input
 from .panel import async_setup_panel
-from .recovery import ValveRecovery, recovery_store
+from .recovery import (
+    ValveRecovery,
+    recovery_store,
+    save_confirmations,
+    take_confirmations,
+)
 from .removal import async_clear_disabled_issue, async_disable_room, async_release
 from .schedule import (
     ValveSchedule,
@@ -51,6 +56,7 @@ from .schedule import (
 from .sync import RoomSync, forget_pauses
 from .temperature import RoomTemperature, TemperatureFeed
 from .window_detection import (
+    async_keep_detector_edits,
     async_release_detector,
     automatic,
     controls_detector,
@@ -389,22 +395,28 @@ class Room:
     async def async_start(self) -> None:
         """Load each snapshot before taking an initial reading of all room inputs."""
         valves = self.controllers.values()
+        pending = take_confirmations(self.hass, self._entry.entry_id)
         # A rename may arrive while the snapshots are being loaded.
         watch = [*self._by_control, *self.temperature.sources, *self._contacts]
         self._entry.async_on_unload(
             async_track_entity_registry_updated_event(self.hass, watch, self._renamed)
         )
-        await asyncio.gather(
-            *(
-                load()
-                for valve in valves
-                for load in (
-                    valve.windows.async_load,
-                    valve.schedule.async_load,
-                    valve.recovery.async_load,
+        # A repeated OFF produces no state change. Keep observing commands
+        # until the regular per-valve listeners can take over synchronously.
+        detectors = [v.recovery.detector for v in valves if v.recovery.detector.active]
+        with track_detector_edits(self.hass, {d.uid for d in detectors}) as edited:
+            await asyncio.gather(
+                *(
+                    load()
+                    for valve in valves
+                    for load in (
+                        valve.windows.async_load,
+                        valve.schedule.async_load,
+                        valve.recovery.async_load,
+                    )
                 )
             )
-        )
+            await async_keep_detector_edits(detectors, edited)
         self.connected = mqtt.is_connected(self.hass)
         self.temperature.start(self.hass, dt_util.utcnow())
         for valve in valves:
@@ -413,6 +425,7 @@ class Room:
                 valve.recovery.start(
                     self.sync.guard(valve.windows.climate),
                     lambda v=valve: self._dispatch(v),
+                    pending.get(valve.key, {}),
                 )
             )
         for unsubscribe in (
@@ -510,17 +523,11 @@ class Room:
             )
         )
 
-        # HA discards the room between unload and removal. Persist edits to
-        # retained snapshots, including any arriving while another one saves.
-        handled = set()
-        while changes := edited - handled:
-            handled.update(changes)
-            for detector in retained:
-                await detector.async_keep_edits(changes)
+        await async_keep_detector_edits(retained, edited)
 
     @callback
     def _connection(self, connected: bool) -> None:
-        self.sync.reset()
+        self.sync.reset(keep_minimum=True)
         if connected and not self.connected:
             self.sync.broker_reconnected()
         self.connected = connected
@@ -607,7 +614,8 @@ class Room:
             for valve in self.controllers.values():
                 valve.windows.observe(entity_id, state)
             if self._sync_paused():
-                self.sync.reset()
+                # The same broker outage can also make a contact unavailable.
+                self.sync.reset(keep_minimum=not self.connected)
         else:
             self.temperature.observe(entity_id, state, dt_util.utcnow())
         self._schedule_deadline()
@@ -745,12 +753,17 @@ async def async_unload_entry(hass: HomeAssistant, entry: E1Entry) -> bool:
         await room.async_release_removed(edited)
         if entry.disabled_by is ConfigEntryDisabler.USER:
             await async_disable_room(hass, entry, _members(entry), edited)
+        elif entry.disabled_by is None:
+            save_confirmations(
+                hass, entry.entry_id, (v.recovery for v in room.controllers.values())
+            )
     return True
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: E1Entry) -> None:
     """HA already unloaded the room and discarded its runtime data."""
     forget_pauses(hass, entry.entry_id)
+    take_confirmations(hass, entry.entry_id)
     uids = {
         member.get(CONF_UNIQUE_ID, entry.unique_id) for _, member in _members(entry)
     }

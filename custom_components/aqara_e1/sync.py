@@ -75,11 +75,13 @@ def _setpoint(state: State | None) -> float | None:
 
 @dataclass(frozen=True)
 class _Pause:
-    """The last known good target, and either a fault or a split minimum."""
+    """Protection for one known E1, without queued edits or acknowledgements."""
 
     manual: float | None
     diagnostic: GuardPause | None
     minimum_until: datetime | None
+    resume_at: datetime | None
+    offline: bool
 
 
 type _Identity = tuple[str, str, str]
@@ -140,14 +142,34 @@ class RoomSync:
         for name, identity in self._identities.items():
             diagnostic = self._guards[name].snapshot()
             until = self._minimum_until.get(name)
-            if diagnostic or (until and until > now):
+            resume = self._resume_at.get(name)
+            offline = name in self._resume_at and resume is None
+            if (
+                diagnostic
+                or (until and until > now)
+                or (resume and resume > now)
+                or offline
+            ):
                 pauses[identity] = _Pause(
                     self._repairs.get(name, self._last_manual.get(name)),
                     diagnostic,
                     until,
+                    resume,
+                    offline,
                 )
         if pauses:
             self.hass.data.setdefault(_PAUSES, {})[entry_id] = pauses
+
+    def _discard_edits(self, name: str) -> None:
+        """Cancel both directions, including edits queued behind a peer lock."""
+        self._pending[name].clear()
+        for pending in self._pending.values():
+            for key, (origin, _) in list(pending.items()):
+                if origin == name:
+                    del pending[key]
+        self._away[name].reset()
+        for key in _SERVICES:
+            self._expected.pop((name, key), None)
 
     def start(
         self, changed: Callable[[str], None], entry_id: str
@@ -158,15 +180,8 @@ class RoomSync:
             # The live HA state may already contain the reset minimum when
             # diagnostics and climate reports arrive in the same event loop.
             self._repairs.setdefault(name, self._last_manual.get(name))
-            self._pending[name].clear()
-            for pending in self._pending.values():
-                for key, (origin, _) in list(pending.items()):
-                    if origin == name:
-                        del pending[key]
+            self._discard_edits(name)
             self._minimum_until.pop(name, None)
-            self._away[name].reset()
-            for key in _SERVICES:
-                self._expected.pop((name, key), None)
             self._members[name].preserve_manual()
             changed(name)
 
@@ -178,6 +193,15 @@ class RoomSync:
             pause = pauses.get(self._identities.get(name))
             diagnostic = None
             if pause:
+                # Only a previously live E1 can be returning from an outage.
+                # A room reload must neither restart the grace period nor
+                # apply one to a newly discovered thermostat's first edit.
+                if pause.offline:
+                    self._resume_at[name] = (
+                        state.last_changed + RESUME_DELAY if _available(state) else None
+                    )
+                elif pause.resume_at and pause.resume_at > now:
+                    self._resume_at[name] = pause.resume_at
                 diagnostic = pause.diagnostic
                 if diagnostic and (
                     diagnostic.faults or (diagnostic.until and diagnostic.until > now)
@@ -186,8 +210,11 @@ class RoomSync:
                 elif (
                     pause.minimum_until
                     and pause.minimum_until > now
-                    and _available(state)
-                    and _value(state, "temperature") == state.attributes.get("min_temp")
+                    and (
+                        not _available(state)
+                        or _value(state, "temperature")
+                        == state.attributes.get("min_temp")
+                    )
                 ):
                     # Retain evidence for a late OFF. Never replay a previous
                     # dial edit to newly added members after reconfiguration.
@@ -255,17 +282,17 @@ class RoomSync:
             schedule.preserve_manual()
             return set()
         if self._paused():
-            self.reset()
+            # Availability events can also arrive while MQTT is offline.
+            # Ventilation explicitly clears the minimum when the window opens.
+            self.reset(keep_minimum=True)
             schedule.observe(old, new, paused=True)
             return set()
         if not _available(old) or not _available(new):
             if source not in self._resume_at and _available(new):
                 self._last_manual[source] = _setpoint(new)
-            self._pending[source].clear()
-            self._minimum_until.pop(source, None)
-            transition.reset()
-            for key in _SERVICES:
-                self._expected.pop((source, key), None)
+            # A brief outage does not disprove a sudden minimum. Keep only
+            # its original deadline, never the held dial command.
+            self._discard_edits(source)
             schedule.observe(old, new, paused=True)
             return set()
 
@@ -553,7 +580,7 @@ class RoomSync:
             if key not in pending:
                 continue
             if self._paused():
-                self.reset()
+                self.reset(keep_minimum=True)
                 return
             origin, value = pending.pop(key)
             if self.isolated(target):

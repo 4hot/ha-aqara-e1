@@ -36,7 +36,7 @@ _PENDING = HassKey[dict[str, Callable[[], None]]](f"{DOMAIN}.detector_returns")
 def track_detector_edits(
     hass: HomeAssistant, uids: set[str | None]
 ) -> Iterator[set[str]]:
-    """Keep watching across the last flush, lock waits and snapshot removal."""
+    """Keep watching while snapshots are loaded, flushed or removed."""
     registry = er.async_get(hass)
     edited: set[str] = set()
 
@@ -71,6 +71,17 @@ def track_detector_edits(
 
 def _store(hass: HomeAssistant, key: str) -> Store:
     return Store(hass, 1, f"{DOMAIN}.detector.{key}", atomic_writes=True)
+
+
+async def async_keep_detector_edits(
+    detectors: list["WindowOverride"], edited: set[str]
+) -> None:
+    """Persist all edits, including those arriving while a peer snapshot saves."""
+    handled = set()
+    while changes := edited - handled:
+        handled.update(changes)
+        for detector in detectors:
+            await detector.async_keep_edits(changes)
 
 
 def _identity(hass, uid, name):
@@ -162,7 +173,7 @@ class WindowOverride:
             self._record = {"skip": True}
 
     async def async_keep_edits(self, switches: set[str]) -> None:
-        """Veto a later return if the user intervened during the final flush."""
+        """Veto a later return if the user intervened during snapshot I/O."""
         switch = self._saved.get("switch") if self._saved else None
         if isinstance(switch, str) and switch in switches:
             self._record = {"skip": True}
