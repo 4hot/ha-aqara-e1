@@ -244,23 +244,27 @@ async def test_native_switches_follow_active_features(hass, mqtt_mock, freezer, 
 async def test_recovery_store_deleted_on_remove(hass, mqtt_mock):
     """Detaching an E1 and deleting the room each clear only their own memory."""
     async with _room(hass, mqtt_mock) as entry:
-        first, second = [
-            recovery_store(hass, _controller(entry, i).key) for i in (0, 1)
-        ]
+        first, second = [_controller(entry, i).key for i in (0, 1)]
+        # A fresh reader checks the persisted record, even on HA 2026.10
+        # where the storage fixture caches each reader's first snapshot.
+        async def read(key):
+            return await recovery_store(hass, key).async_load()
+
         for index in (0, 1):
             await _discover(hass, index, "child_lock", "on")
             await _report(hass, "internal", topic=TOPICS[index])
-        assert await first.async_load()
-        assert await second.async_load()
+        original = await read(first)
+        assert original["child_lock"] == "on"
+        assert (await read(second))["child_lock"] == "on"
         hass.config_entries.async_update_entry(
             entry, options={**entry.options, "extra_thermostats": []}
         )
         await hass.async_block_till_done()
-        assert await first.async_load()
-        assert await second.async_load() is None
+        assert await read(first) == original
+        assert await read(second) is None
         await hass.config_entries.async_remove(entry.entry_id)
         await hass.async_block_till_done()
-        assert await first.async_load() is None
+        assert await read(first) is None
 
 
 @pytest.mark.parametrize("confirmed", [True, False], ids=["ack", "no-ack"])
