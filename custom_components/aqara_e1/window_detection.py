@@ -4,12 +4,20 @@ import asyncio
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
 
+from homeassistant.auth.permissions.const import POLICY_CONTROL
 from homeassistant.components import mqtt, persistent_notification
-from homeassistant.const import EVENT_CALL_SERVICE, EVENT_HOMEASSISTANT_STOP
-from homeassistant.core import Context, HomeAssistant, callback
+from homeassistant.const import (
+    ENTITY_MATCH_ALL,
+    EVENT_CALL_SERVICE,
+    EVENT_HOMEASSISTANT_STOP,
+    STATE_UNAVAILABLE,
+)
+from homeassistant.core import Context, Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers import target
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.translation import async_get_translations
@@ -25,6 +33,56 @@ _SEND_SECONDS = 5
 _CONFIRM_SECONDS = 15
 _LATE_SECONDS = 60
 _PENDING = HassKey[dict[str, Callable[[], None]]](f"{DOMAIN}.detector_returns")
+
+
+@callback
+def switch_command(data: Mapping) -> bool:
+    """Generic homeassistant actions also dispatch the concrete switch service."""
+    return data["domain"] == "switch" and data["service"] in (
+        "turn_on",
+        "turn_off",
+        "toggle",
+    )
+
+
+async def async_targets_detector(hass: HomeAssistant, event: Event, name: str) -> bool:
+    """Match the switch service's selection even for an OFF with no state change."""
+    state = hass.states.get(name)
+    if (
+        not state
+        or state.state == STATE_UNAVAILABLE
+        or state.attributes.get("restored")
+    ):
+        return False
+
+    # CALL_SERVICE carries the original data, before HA normalized the targets.
+    data = cv.BASE_ENTITY_SCHEMA(dict(event.data["service_data"]))
+    selection = target.TargetSelection(data)
+    if data.get("entity_id") == ENTITY_MATCH_ALL:
+        # Core 2026.10 does not support exclude. Later versions apply it to all.
+        if "exclude" in data and name in target.async_extract_excluded_entity_ids(
+            hass, selection
+        ):
+            return False
+        # An all call is filtered per entity, unlike an explicit selection.
+        required = {name}
+    else:
+        selected = target.async_extract_referenced_entity_ids(hass, selection)
+        required = selected.referenced | selected.indirectly_referenced
+        if name not in required:
+            return False
+
+    # The event precedes the service's permission check. A rejected request
+    # must not cancel an otherwise valid handoff.
+    if user_id := event.context.user_id:
+        user = await hass.auth.async_get_user(user_id)
+        if user is None:
+            return False
+        if not user.is_admin:
+            return all(
+                user.permissions.check_entity(key, POLICY_CONTROL) for key in required
+            )
+    return True
 
 
 def _store(hass: HomeAssistant, key: str) -> Store:
@@ -187,7 +245,6 @@ def _watch_return(
     issue: str,
     climate: str,
     name: str,
-    device: str,
     context: Context,
     valid: Callable[[], bool],
 ) -> Callable[[], None]:
@@ -224,27 +281,12 @@ def _watch_return(
             _warn(hass, issue, climate)
             expected = registry.async_get_issue(DOMAIN, issue)
 
-    @callback
-    def edited(event) -> None:
+    async def edited(event: Event) -> None:
         # A second OFF can express intent without changing the HA state.
         if event.context.id == context.id:
             return
-        target = event.data["service_data"]
-        for field, value in (("entity_id", name), ("device_id", device)):
-            ids = target.get(field) or ()
-            if isinstance(ids, str):
-                ids = (ids,)
-            if value in ids or "all" in ids:
-                stop()
-                return
-
-    @callback
-    def switch_command(data) -> bool:
-        return data["domain"] in ("switch", "homeassistant") and data["service"] in (
-            "turn_on",
-            "turn_off",
-            "toggle",
-        )
+        if await async_targets_detector(hass, event, name):
+            stop()
 
     # Keep both deadlines relative to dispatch. No wait inside the room's
     # unload lock, and no config-entry listener left after the grace period.
@@ -306,7 +348,7 @@ async def async_release_detector(
         return
 
     context = Context()
-    stop = _watch_return(hass, issue, climate, name, data["device"], context, valid)
+    stop = _watch_return(hass, issue, climate, name, context, valid)
     try:
         async with asyncio.timeout(_SEND_SECONDS):
             await hass.services.async_call(

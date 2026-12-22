@@ -129,6 +129,8 @@ The integration records temperature and window sensor identities in the Home Ass
 
 An E1 already reporting **off** at upgrade stays off. The integration does not infer a previous value from missing data or transfer it to a replacement. A manual change through Home Assistant or an explicit new rule takes precedence. Removal does not turn on child lock, valve detection or the built-in Schedule.
 
+A second **Off** counts even when the detector already shows Off. Home Assistant can target the switch directly, by label, by device or through all switches. An excluded switch keeps its previous recovery rule. A device target can skip configuration entities. To address only the detector, choose its specific Window detection switch.
+
 **Retries and notifications** applies to the whole room. The default wait after reconnection is **30 seconds** (15–120). Each affected setting has an initial attempt and **3 retries** (1–5) at **10-second** intervals (5–60). Home Assistant error notifications start on and success notifications start off. These controls are independent of the sensor fallback delay in minutes. Calibration never runs as a retry.
 
 ### After a battery change

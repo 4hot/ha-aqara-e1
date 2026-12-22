@@ -21,15 +21,15 @@ from .guard import ValveGuard
 from .protection import member_policy, protection_options
 from .schedule import native_state
 from .temperature import TemperatureFeed
-from .window_detection import FIELD, WindowOverride
+from .window_detection import (
+    FIELD,
+    WindowOverride,
+    async_targets_detector,
+    switch_command,
+)
 
 _LOGGER = logging.getLogger(__name__)
 _SWITCHES = ("child_lock", "window_detection", "valve_detection", "schedule")
-
-
-@callback
-def _switch_command(data) -> bool:
-    return data.get("domain") == "switch"
 
 
 def recovery_store(hass: HomeAssistant, key: str) -> Store:
@@ -108,7 +108,7 @@ class ValveRecovery:
         cancel_request = self.hass.bus.async_listen(
             EVENT_CALL_SERVICE,
             self._requested,
-            event_filter=_switch_command,
+            event_filter=switch_command,
         )
 
         @callback
@@ -160,21 +160,22 @@ class ValveRecovery:
             )
         return True
 
-    @callback
-    def _requested(self, event) -> None:
+    async def _requested(self, event) -> None:
         """A direct HA switch command is intent only. Still require MQTT confirmation."""
+        detector = self._controls.get(FIELD)
+        if (
+            self.detector.active
+            and detector
+            and await async_targets_detector(self.hass, event, detector)
+        ):
+            self.detector.edited(event.context)
+            self._wake()
+
         names = event.data["service_data"].get("entity_id")
         if isinstance(names, str):
             names = [names]
         if not isinstance(names, (list, tuple)):
             return
-        if self._controls.get(FIELD) in names and event.data["service"] in (
-            "turn_on",
-            "turn_off",
-            "toggle",
-        ):
-            self.detector.edited(event.context)
-            self._wake()
         if (
             (self._incident and not event.context.user_id)
             or not self._enabled
