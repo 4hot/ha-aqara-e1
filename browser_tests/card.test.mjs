@@ -761,6 +761,23 @@ describe("Aqara E1 thermostat card", () => {
     }
   });
 
+  test("Preset selection and its opener remain in view on a short screen", async (t) => {
+    const page = await openCard(t, { width: 360 });
+    await page.setViewportSize({ width: 360, height: 340 });
+    await page.locator(".e1-glass").click();
+    const trigger = page.locator('[data-detail="preset"] button');
+    await trigger.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await trigger.press("Enter");
+    const inView = (el) => el.evaluate((node) => {
+      const box = node.getBoundingClientRect();
+      return box.top >= 0 && box.bottom <= innerHeight;
+    });
+    assert.ok(await inView(presetMenu(page)));
+    await page.keyboard.press("Escape");
+    assert.ok(await inView(trigger));
+    assert.deepEqual(await calls(page), []);
+  });
+
   test("Away remains guarded via the details and keyboard when Auto is hidden", async (t) => {
     const page = await openCard(t);
     await page.evaluate((id) => card.setConfig({ climate_entity: id, hide_auto: true }), t2);
@@ -1100,6 +1117,9 @@ describe("Aqara E1 thermostat card", () => {
 });
 
 describe("Per-valve diagnostics and calibration", () => {
+  const menu = (page) => page.locator(".e1-health-menu");
+  const action = (page, name) => menu(page).locator('[data-health-action="' + name + '"]');
+
   async function condition(page, health, reason, revision) {
     await page.evaluate(({ calendar, t2, health, reason, revision }) => {
       Object.assign(hass.states[calendar].attributes.members[t2], {
@@ -1110,13 +1130,47 @@ describe("Per-valve diagnostics and calibration", () => {
     }, { calendar, t2, health, reason, revision });
   }
 
-  for (const language of ["en", "ru", "uk"]) {
+  for (const [language, ready, required] of [
+    ["en", "Ready", "Calibration required"],
+    ["ru", "Всё в порядке", "Требуется калибровка"],
+    ["uk", "Усе гаразд", "Потрібне калібрування"],
+  ]) {
+    test(language + " – compact wrench menu shows status and opens the bound alarm", async (t) => {
+      const page = await openCard(t, { language, width: 240, touch: true });
+      await condition(page, "ok", "ok");
+      const wrench = icon(page, "fault");
+      assert.equal(await wrench.getAttribute("aria-expanded"), "false");
+      await wrench.tap();
+      const panel = menu(page);
+      assert.ok(await panel.isVisible());
+      assert.equal(await wrench.getAttribute("aria-expanded"), "true");
+      assert.ok(await page.locator("dialog.e1-health").isHidden());
+      assert.ok((await panel.locator(".e1-health-status").textContent()).includes(ready));
+      assert.ok(await action(page, "calibrate").isHidden());
+      assert.ok(await action(page, "settings").isVisible());
+      assert.ok(await page.locator(".e1-value").isHidden());
+      const bounds = await panel.boundingBox();
+      const face = await page.locator(".e1-face").boundingBox();
+      assert.ok(bounds.x >= -1 && bounds.x + bounds.width <= page.viewportSize().width + 1);
+      assert.ok(Math.abs(bounds.y + bounds.height / 2 - face.y - face.height / 2) <= 1);
+      assert.ok(await panel.evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+      await action(page, "details").tap();
+      assert.ok(await panel.isHidden());
+      assert.ok(await page.locator(".e1-value").isVisible());
+      assert.deepEqual(await page.evaluate(() => window.details), [bindings.valve_alarm]);
+      assert.deepEqual(await calls(page), []);
+    });
+
     test("The wrench requires a mounted confirmation in " + language, async (t) => {
       const page = await openCard(t, { language, width: 320 });
       await condition(page, "attention", "uncalibrated", "test-revision");
       assert.ok(await lit(page, "fault"));
       await icon(page, "fault").click();
       const dialog = page.locator("dialog.e1-health");
+      assert.ok(await dialog.isHidden());
+      assert.ok((await menu(page).locator(".e1-health-status").textContent()).includes(required));
+      await action(page, "calibrate").click();
+      assert.ok(await menu(page).isHidden());
       assert.ok(await dialog.isVisible());
       assert.match(await dialog.innerText(), /climate.living_room/);
       const start = dialog.locator("[data-run]");
@@ -1139,17 +1193,124 @@ describe("Per-valve diagnostics and calibration", () => {
     });
   }
 
+  test("Wrench and preset menus dismiss each other and share keyboard and outside dismissal", async (t) => {
+    const page = await openCard(t, { width: 320 });
+    await condition(page, "ok", "ok");
+    const wrench = icon(page, "fault");
+    const preset = icon(page, "preset");
+    const panel = menu(page);
+    await wrench.press("Enter");
+    assert.ok(await panel.isVisible());
+    const focused = () => panel.locator("button:focus").getAttribute("data-health-action");
+    const first = await focused();
+    await page.keyboard.press("ArrowRight");
+    assert.notEqual(await focused(), first);
+    await page.keyboard.press("Escape");
+    assert.ok(await panel.isHidden());
+    assert.ok(await wrench.evaluate((el) => el.matches(":focus")));
+    assert.equal(await wrench.getAttribute("aria-expanded"), "false");
+    await wrench.click();
+    await wrench.click();
+    assert.ok(await panel.isHidden());
+    await wrench.click();
+    await page.mouse.click(4, 4);
+    assert.ok(await panel.isHidden());
+    await wrench.click();
+    await preset.click();
+    assert.ok(await panel.isHidden());
+    assert.ok(await presetMenu(page).isVisible());
+    await wrench.click();
+    assert.ok(await panel.isVisible());
+    assert.ok(await presetMenu(page).isHidden());
+    assert.ok(await page.locator(".e1-tooltip").isHidden());
+    await page.evaluate((id) => card.setConfig({ climate_entity: id }), t3);
+    assert.ok(await panel.isHidden());
+    assert.deepEqual(await calls(page), []);
+    assert.deepEqual(await page.evaluate(() => window.details), []);
+  });
+
+  test("The wrench stays tappable at minimum scale and the menu returns to the dial when enlarged", async (t) => {
+    const page = await openCard(t, { width: 320, touch: true });
+    await condition(page, "attention", "valve_alarm");
+    const wrench = icon(page, "fault");
+    for (const size of [30, 100]) {
+      await page.evaluate(({ t2, size }) => card.setConfig({ climate_entity: t2, illustration_size: size }), { t2, size });
+      await wrench.tap();
+      const box = await menu(page).boundingBox();
+      const dial = await page.locator(".e1-face").boundingBox();
+      if (size === 30) assert.ok(box.y >= dial.y + dial.height);
+      else assert.ok(box.y >= dial.y && box.y + box.height <= dial.y + dial.height);
+      await wrench.tap();
+      assert.ok(await menu(page).isHidden());
+    }
+    assert.deepEqual(await calls(page), []);
+  });
+
+  test("A lost valve diagnostic removes calibration and preserves keyboard dismissal", async (t) => {
+    const page = await openCard(t, { width: 320 });
+    await condition(page, "attention", "uncalibrated", "revision");
+    await icon(page, "fault").press("Enter");
+    await page.keyboard.press("End");
+    const calibrate = action(page, "calibrate");
+    assert.ok(await calibrate.evaluate((el) => el.matches(":focus")));
+    await report(page, bindings.valve_alarm, "unavailable");
+    assert.ok(await calibrate.isHidden());
+    assert.ok(await action(page, "details").evaluate((el) => el.matches(":focus")));
+    await page.keyboard.press("Escape");
+    assert.ok(await menu(page).isHidden());
+    await report(page, bindings.valve_alarm, "off", { restored: true });
+    await icon(page, "fault").click();
+    assert.ok(await calibrate.isHidden());
+    await report(page, bindings.valve_alarm, "off", { restored: false });
+    assert.ok(await calibrate.isVisible());
+    await calibrate.click();
+    await page.locator(".e1-health input").check();
+    await report(page, bindings.valve_alarm, "on");
+    assert.ok(await page.locator("dialog.e1-health").isHidden());
+    assert.deepEqual(await calls(page), []);
+  });
+
+  test("An open menu follows recovery and loss of connection without sending commands", async (t) => {
+    const page = await openCard(t, { width: 240, touch: true });
+    await condition(page, "ok", "ok");
+    await icon(page, "fault").tap();
+    const status = menu(page).locator(".e1-health-status");
+    await condition(page, "recovering", "recovering");
+    assert.equal(await status.innerText(), "Восстановление настроек");
+    await report(page, t2, "unavailable");
+    assert.equal(await status.innerText(), "Нет связи");
+    await condition(page, "ok", "ok");
+    await report(page, t2, "heat");
+    assert.equal(await status.innerText(), "Всё в порядке");
+    assert.ok(await menu(page).isVisible());
+    assert.deepEqual(await calls(page), []);
+  });
+
+  test("A missing calibration revision keeps the motor action hidden", async (t) => {
+    const page = await openCard(t);
+    await condition(page, "attention", "uncalibrated");
+    await icon(page, "fault").click();
+    assert.ok(await menu(page).isVisible());
+    assert.ok(await action(page, "calibrate").isHidden());
+    assert.ok(await action(page, "details").isVisible());
+    assert.ok(await action(page, "settings").isVisible());
+    assert.deepEqual(await calls(page), []);
+  });
+
   test("A new incident cancels the old confirmation and an alarm never offers motor movement", async (t) => {
     const page = await openCard(t);
     await condition(page, "attention", "setup", "before");
     await icon(page, "fault").click();
+    await action(page, "calibrate").click();
     await page.locator(".e1-health input").check();
     await condition(page, "attention", "setup", "after");
     assert.ok(await page.locator(".e1-health").isHidden());
-    await condition(page, "attention", "valve_alarm");
+    await condition(page, "attention", "valve_alarm", "stale");
     await icon(page, "fault").click();
     assert.equal(await page.locator(".e1-health input").count(), 0);
-    await page.getByText("Защита и восстановление", {exact:true}).click();
+    assert.ok(await action(page, "calibrate").isHidden());
+    await action(page, "settings").click();
+    assert.ok(await menu(page).isHidden());
     assert.equal(new URL(page.url()).search, "?entry_id=" + entryId + "&room=1&step=4");
     assert.deepEqual(await calls(page), []);
   });
@@ -1163,7 +1324,10 @@ describe("Per-valve diagnostics and calibration", () => {
     assert.equal(await icon(page, "child_lock").getAttribute("aria-disabled"), "true");
     await icon(page, "child_lock").evaluate(el => el.click());
     await icon(page, "fault").click();
-    assert.ok(await page.locator(".e1-health").isVisible());
+    assert.ok(await menu(page).isVisible());
+    assert.ok(await action(page, "calibrate").isHidden());
+    assert.ok(await action(page, "settings").isHidden());
+    assert.ok(await action(page, "details").isVisible());
     assert.equal(await page.locator(".e1-health input").count(), 0);
     assert.deepEqual(await calls(page), []);
   });

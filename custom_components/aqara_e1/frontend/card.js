@@ -29,6 +29,7 @@ const HEALTH_TEXT = {
     valve_alarm: 'Valve alarm. Check the radiator valve.', failed: 'Check the settings and sensor connection',
     mounted: 'I confirm this E1 is securely mounted on its radiator. The motor will move.',
     start: 'Start calibration', settings: 'Protection and recovery', details: 'Valve alarm details',
+    shortcuts: { details: 'Valve', settings: 'Protection', calibrate: 'Calibrate' },
     managed: 'Controlled by protection settings', sent: 'Request sent. Wait for the thermostat to report the result.',
     error: 'Could not start calibration. Check the valve and its connection before trying again.',
   },
@@ -38,6 +39,7 @@ const HEALTH_TEXT = {
     valve_alarm: 'Ошибка клапана. Проверьте клапан радиатора.', failed: 'Проверьте настройки и связь с датчиками',
     mounted: 'Подтверждаю, что эта E1 надёжно закреплена на радиаторе. Привод начнёт движение.',
     start: 'Запустить калибровку', settings: 'Защита и восстановление', details: 'Состояние клапана',
+    shortcuts: { details: 'Клапан', settings: 'Защита', calibrate: 'Калибровка' },
     managed: 'Управляется настройками защиты', sent: 'Команда отправлена. Дождитесь ответа термоголовки.',
     error: 'Не удалось запустить калибровку. Проверьте клапан и связь с термоголовкой.',
   },
@@ -47,6 +49,7 @@ const HEALTH_TEXT = {
     valve_alarm: 'Помилка клапана. Перевірте клапан радіатора.', failed: 'Перевірте налаштування та зв’язок із датчиками',
     mounted: 'Підтверджую, що ця E1 надійно закріплена на радіаторі. Привід почне рух.',
     start: 'Запустити калібрування', settings: 'Захист і відновлення', details: 'Стан клапана',
+    shortcuts: { details: 'Клапан', settings: 'Захист', calibrate: 'Калібрування' },
     managed: 'Керування в налаштуваннях захисту', sent: 'Команду надіслано. Дочекайтеся відповіді термоголовки.',
     error: 'Не вдалося запустити калібрування. Перевірте клапан і зв’язок із термоголовкою.',
   },
@@ -851,7 +854,7 @@ const AQARA_STYLE = `
   .e1-face[data-choosing] .e1-tooltip {
     visibility: hidden;
   }
-  .e1-preset-menu {
+  .e1-dial-menu {
     position: absolute;
     z-index: 3;
     top: 50%;
@@ -872,7 +875,7 @@ const AQARA_STYLE = `
     box-shadow: 0 4px 16px #0006;
   }
   .e1-preset-options {display: contents}
-  .e1-preset-menu button {
+  .e1-dial-menu button {
     display: flex;
     align-items: center;
     justify-content: center;
@@ -890,20 +893,60 @@ const AQARA_STYLE = `
     cursor: pointer;
     touch-action: manipulation;
   }
-  .e1-preset-menu button > * {pointer-events: none}
-  .e1-preset-menu svg {width: 25px; height: 25px}
-  .e1-preset-menu button:hover {background: #ffffff10}
-  .e1-preset-menu button[aria-pressed=true] {
+  .e1-dial-menu button > * {pointer-events: none}
+  .e1-dial-menu svg {width: 25px; height: 25px}
+  .e1-dial-menu button:hover {background: #ffffff10}
+  .e1-preset-menu button[aria-pressed=true],
+  .e1-health-menu button:is(:hover, :focus-visible) {
     border-color: #65cffa85;
     background: #153c50;
     color: #99e2ff;
   }
-  .e1-preset-menu button:focus-visible {outline: 2px solid #93dfff; outline-offset: -2px}
+  .e1-dial-menu button:focus-visible {outline: 2px solid #93dfff; outline-offset: -2px}
+  .e1-health-menu {flex-wrap: wrap; row-gap: 2px}
+  /* At miniature sizes keep the wrench reachable and the controls full size. */
+  ha-card > .e1-health-menu {
+    position: static;
+    transform: none;
+    width: min(230px, 100%);
+    margin: 8px auto 0;
+  }
+  .e1-health-status {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    width: 100%;
+    margin: 2px 6px 0;
+    font: 500 clamp(11px, 4.8cqi, 14px)/1.2 system-ui, sans-serif;
+    text-align: center;
+    text-wrap: balance;
+    color: #b7c1cc;
+  }
+  .e1-health-status::before {
+    content: '';
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentColor;
+    flex-shrink: 0;
+  }
+  .e1-health-menu[data-health="ok"] .e1-health-status {color: #61dfa4}
+  .e1-health-menu[data-health="recovering"] .e1-health-status {color: #ffbb62}
+  .e1-health-menu[data-health="attention"] .e1-health-status {color: #ff8889}
+  .e1-health-menu button {
+    min-height: clamp(44px, 20cqi, 60px);
+    gap: 2px;
+    overflow-wrap: anywhere;
+    padding-block: 2px;
+  }
+  .e1-health-menu [data-health-action="calibrate"] {flex-grow: 1.4}
+  .e1-health-menu [data-health-action="calibrate"] svg {color: #ffbc65}
   @container (max-width: 255px) {
-    .e1-preset-menu {width: 98%}
+    .e1-dial-menu {width: 98%}
   }
   @container (max-width: 215px) {
-    .e1-preset-menu svg {width: 20px; height: 20px}
+    .e1-dial-menu svg {width: 20px; height: 20px}
   }
   @container (max-width: 202px) {
     .e1-preset-menu {flex-direction: column; width: 100%; gap: 1px}
@@ -1090,7 +1133,7 @@ class AqaraE1Card extends HTMLElement {
           </button>
           ${iconMarkup()}
           <div class="e1-tooltip" role="tooltip" hidden></div>
-          <div class="e1-preset-menu" id="e1-preset-menu" role="group" hidden>
+          <div class="e1-dial-menu e1-preset-menu" id="e1-preset-menu" role="group" hidden>
             <div class="e1-preset-options">
               ${PRESETS.map(
                 (preset) => `<button type="button" data-option="${preset}">
@@ -1105,6 +1148,19 @@ class AqaraE1Card extends HTMLElement {
               <button type="button" data-cancel-preset></button>
               <button type="button" data-confirm-preset></button>
             </div>
+          </div>
+          <div class="e1-dial-menu e1-health-menu" id="e1-health-menu" role="group" hidden>
+            <p class="e1-health-status" role="status"></p>
+            ${Object.entries({
+              details: AQARA_ICONS.valve_detection,
+              settings: '<path d="M0-18 15-12v11q0 12-15 20Q-15 11-15-1v-11zM-7 0l5 5 9-10"/>',
+              calibrate: AQARA_ICONS.fault,
+              close: '<path d="M-11-11 11 11m0-22-22 22"/>',
+            }).map(([action, symbol]) => `<button type="button" data-health-action="${action}" hidden>
+                <svg viewBox="-23 -23 46 46" aria-hidden="true" stroke="currentColor" fill="none"
+                  stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round">${symbol}</svg>
+                <span></span>
+              </button>`).join('')}
           </div>
           <button class="e1-power" type="button" disabled>
             <svg class="e1-icon" viewBox="-18 -18 36 36" aria-hidden="true" focusable="false">
@@ -1150,6 +1206,7 @@ class AqaraE1Card extends HTMLElement {
     this._tooltip = root.querySelector('.e1-tooltip');
     this._face = root.querySelector('.e1-face');
     this._bindPresets();
+    this._bindHealth();
     this._bindControls();
     this._glass.addEventListener('click', () => {
       this._detailsOpen = !this._detailsOpen;
@@ -1259,14 +1316,14 @@ class AqaraE1Card extends HTMLElement {
       if (!button || this._presetMenu.hidden || !this._canChoosePreset) return;
       const confirming = !this._presetConfirm.hidden;
       if (confirming && button === this._cancelPreset) {
-        this._closePresetMenu(true);
+        this._closeDialMenu(true);
         return;
       }
       if (confirming !== (button === this._confirmPreset)) return;
       const mode = confirming ? this._presetToConfirm : button.dataset.option;
       if (!this._state.presetModes.includes(mode)) return;
       if (mode === this._state.preset) {
-        this._closePresetMenu(true);
+        this._closeDialMenu(true);
         return;
       }
       // Only an explicit choice on this card can prompt. Ventilation and sync are automatic.
@@ -1278,18 +1335,56 @@ class AqaraE1Card extends HTMLElement {
         this._cancelPreset.focus({ preventScroll: true });
         return;
       }
-      this._closePresetMenu(true);
+      this._closeDialMenu(true);
       void this._sendMode('preset_mode', mode);
     });
-    this._presetMenu.addEventListener('keydown', (event) => {
-      const buttons = this._presetConfirm.hidden
-        ? this._options.filter((button) => !button.disabled)
-        : [this._cancelPreset, this._confirmPreset];
+  }
+
+  _bindHealth() {
+    this._healthMenu = this.shadowRoot.querySelector('.e1-health-menu');
+    this._healthStatus = this._healthMenu.querySelector('.e1-health-status');
+    this._healthButtons = [...this._healthMenu.querySelectorAll('button')];
+    this._healthMenu.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const button = event.target.closest('button');
+      if (!button || button.hidden || this._healthMenu.hidden) return;
+      this._closeDialMenu(true);
+      switch (button.dataset.healthAction) {
+        case 'details': this._moreInfo(this._state.sources.fault); break;
+        case 'settings': this._openSchedule(true); break;
+        case 'calibrate': this._confirmCalibration(); break;
+      }
+    });
+  }
+
+  // Both panels occupy the display. They share dismissal and focus handling.
+  _openDialMenu(menu, opener, triggers, first) {
+    this._closeDialMenu();
+    this._hideTooltip(this._hint);
+    menu.hidden = false;
+    if (menu.parentElement === this._face) this._face.setAttribute('data-choosing', '');
+    for (const trigger of triggers) trigger.setAttribute('aria-expanded', 'true');
+    const listeners = new AbortController();
+    this._dialMenu = { menu, opener, triggers, listeners };
+    // On small screens the expanded details can be a full screen below the dial.
+    first?.focus({ preventScroll: opener !== this._rows.preset.button });
+    const dismiss = (event) => {
+      const path = event.composedPath();
+      if (!path.includes(menu) && !triggers.some((trigger) => path.includes(trigger)))
+        this._closeDialMenu();
+    };
+    for (const type of ['pointerdown', 'focusin']) {
+      this.ownerDocument.addEventListener(type, dismiss, { capture: true, signal: listeners.signal });
+    }
+    menu.addEventListener('keydown', (event) => {
+      const buttons = [...menu.querySelectorAll('button:not(:disabled)')].filter(
+        (button) => !button.closest('[hidden]'),
+      );
       const index = buttons.indexOf(event.target);
       let next;
       switch (event.key) {
         case 'Escape':
-          this._closePresetMenu(true);
+          this._closeDialMenu(true);
           break;
         case 'ArrowDown':
         case 'ArrowRight':
@@ -1311,49 +1406,42 @@ class AqaraE1Card extends HTMLElement {
       event.preventDefault();
       event.stopPropagation();
       buttons[next]?.focus({ preventScroll: true });
-    });
+    }, { signal: listeners.signal });
   }
 
   _togglePresetMenu(trigger) {
-    if (!this._presetMenu.hidden) {
-      this._closePresetMenu(true);
-      return;
-    }
+    if (!this._presetMenu.hidden) return this._closeDialMenu(true);
     if (!this._canChoosePreset) return;
-    this._presetOpener = trigger;
-    this._hideTooltip(this._hint);
-    this._presetMenu.hidden = false;
-    this._face.setAttribute('data-choosing', '');
-    for (const button of this._presetTriggers) button.setAttribute('aria-expanded', 'true');
     const active = this._options.find(
       (button) => !button.disabled && button.dataset.option === this._state.preset,
     );
-    (active || this._options.find((button) => !button.disabled))?.focus();
-    this._presetListeners = new AbortController();
-    const dismiss = (event) => {
-      const path = event.composedPath();
-      if (!path.includes(this._presetMenu) && !this._presetTriggers.some((button) => path.includes(button))) {
-        this._closePresetMenu();
-      }
-    };
-    for (const type of ['pointerdown', 'focusin']) {
-      this.ownerDocument.addEventListener(type, dismiss, {
-        capture: true,
-        signal: this._presetListeners.signal,
-      });
-    }
+    this._openDialMenu(this._presetMenu, trigger, this._presetTriggers,
+      active || this._options.find((button) => !button.disabled));
   }
 
-  _closePresetMenu(restoreFocus = false) {
-    if (this._presetMenu.hidden) return;
-    this._presetListeners?.abort();
-    this._presetMenu.hidden = true;
-    this._presetOptions.hidden = false;
-    this._presetConfirm.hidden = true;
-    this._presetToConfirm = null;
+  _toggleHealthMenu() {
+    if (!this._healthMenu.hidden) return this._closeDialMenu(true);
+    const trigger = this._icons.fault;
+    // The lower row starts to overlap a two-line warning on dials under 200px.
+    if (this._face.clientWidth < 200) this._face.after(this._healthMenu);
+    else if (this._healthMenu.parentElement !== this._face) this._power.before(this._healthMenu);
+    this._openDialMenu(this._healthMenu, trigger, [trigger], this._healthButtons.find((b) => !b.hidden));
+  }
+
+  _closeDialMenu(restoreFocus = false) {
+    if (!this._dialMenu) return;
+    const { menu, opener, triggers, listeners } = this._dialMenu;
+    this._dialMenu = null;
+    listeners.abort();
+    menu.hidden = true;
+    if (menu === this._presetMenu) {
+      this._presetOptions.hidden = false;
+      this._presetConfirm.hidden = true;
+      this._presetToConfirm = null;
+    }
     this._face.removeAttribute('data-choosing');
-    for (const button of this._presetTriggers) button.setAttribute('aria-expanded', 'false');
-    if (restoreFocus) this._presetOpener.focus({ preventScroll: true });
+    for (const trigger of triggers) trigger.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) opener.focus({ preventScroll: opener !== this._rows.preset.button });
     this._hideTooltip(this._hint);
   }
 
@@ -1382,8 +1470,9 @@ class AqaraE1Card extends HTMLElement {
       button.setAttribute('aria-pressed', mode === preset);
       button.querySelector('span').textContent = text.presets[mode];
     }
-    if (!this._canChoosePreset || (this._presetToConfirm && !presetModes.includes(this._presetToConfirm))) {
-      this._closePresetMenu();
+    if (!this._presetMenu.hidden && (!this._canChoosePreset ||
+        (this._presetToConfirm && !presetModes.includes(this._presetToConfirm)))) {
+      this._closeDialMenu();
     }
   }
 
@@ -1408,7 +1497,7 @@ class AqaraE1Card extends HTMLElement {
           return;
         }
         if (field === 'preset') this._togglePresetMenu(button);
-        else if (field === 'fault' && this._state?.health) this._showHealth();
+        else if (field === 'fault' && this._state?.health) this._toggleHealthMenu();
         else if (SWITCH_FIELDS.has(field)) void this._toggleSwitch(field);
         else this._moreInfo(this._state?.sources[field]);
       });
@@ -1452,7 +1541,7 @@ class AqaraE1Card extends HTMLElement {
   }
 
   _showTooltip(button) {
-    if (!this._presetMenu.hidden) return;
+    if (this._dialMenu) return;
     this._hint = button;
     this._tooltip.textContent = button.getAttribute('aria-label');
     this._tooltip.hidden = false;
@@ -1472,7 +1561,7 @@ class AqaraE1Card extends HTMLElement {
 
   _resetIcons() {
     this._healthDialog?.close();
-    this._closePresetMenu();
+    this._closeDialMenu();
     this._cancelHold();
     this._held = false;
     this._hideTooltip(this._hint);
@@ -1486,9 +1575,50 @@ class AqaraE1Card extends HTMLElement {
     );
   }
 
-  _showHealth() {
+  _canCalibrate(state) {
+    return this._hass.user?.is_admin && !!state?.member.calibration_revision &&
+      state.health === 'attention' && ['uncalibrated', 'setup'].includes(state.reason) &&
+      (!state.sources.fault || binary(this._hass.states[state.sources.fault]) === false);
+  }
+
+  _renderHealth(locale) {
+    const trigger = this._icons.fault;
     const state = this._state;
-    if (!state || this._healthDialog?.open) return;
+    if (!state.health) {
+      if (!this._healthMenu.hidden) this._closeDialMenu();
+      trigger.removeAttribute('aria-controls');
+      trigger.removeAttribute('aria-expanded');
+      return;
+    }
+    const text = HEALTH_TEXT[locale];
+    trigger.setAttribute('aria-controls', this._healthMenu.id);
+    trigger.setAttribute('aria-expanded', String(!this._healthMenu.hidden));
+    this._healthMenu.setAttribute('aria-label', text.title);
+    this._healthMenu.dataset.health = state.health;
+    const message = text[state.reason] || text.offline;
+    if (this._healthStatus.textContent !== message) this._healthStatus.textContent = message;
+    const visible = {
+      details: !!this._hass.states[state.sources.fault],
+      settings: !!(this._hass.user?.is_admin && state.room.entry_id),
+      calibrate: this._canCalibrate(state),
+    };
+    visible.close = !Object.values(visible).some(Boolean);
+    const focused = this.shadowRoot.activeElement;
+    for (const button of this._healthButtons) {
+      const action = button.dataset.healthAction;
+      const label = action === 'close' ? AQARA_TEXT[locale].cancel : text.shortcuts[action];
+      button.hidden = !visible[action];
+      button.querySelector('span').textContent = label;
+      button.setAttribute('aria-label', text[action] || label);
+    }
+    // A live update can withdraw an action while its button has keyboard focus.
+    if (!this._healthMenu.hidden && this._healthButtons.includes(focused) && focused.hidden)
+      this._healthButtons.find((button) => !button.hidden)?.focus({ preventScroll: true });
+  }
+
+  _confirmCalibration() {
+    const state = this._state;
+    if (!this._canCalibrate(state) || this._healthDialog?.open) return;
     const locale = aqaraLocale(this._hass, this._config);
     const text = HEALTH_TEXT[locale];
     const popup = document.createElement('dialog');
@@ -1505,37 +1635,27 @@ class AqaraE1Card extends HTMLElement {
     const result = add('p', state.climate + ' · ' + (text[state.reason] || text.offline));
     result.setAttribute('role', 'status');
     const revision = state.member.calibration_revision;
-    const admin = this._hass.user?.is_admin;
-    if (admin && revision && ['uncalibrated', 'setup'].includes(state.reason)) {
-      const mounted = document.createElement('input');
-      mounted.type = 'checkbox';
-      add('label', text.mounted).prepend(mounted);
-      const run = add('button', text.start);
-      run.dataset.run = '';
-      run.disabled = true;
-      mounted.onchange = () => { run.disabled = !mounted.checked; };
-      run.onclick = async () => {
-        if (!mounted.checked || mounted.disabled || !this._hass.user?.is_admin ||
-            this._state?.climate !== state.climate || revision !== this._state.member.calibration_revision) return;
-        mounted.disabled = run.disabled = true;
-        try {
-          await this._hass.callWS({
-            type: 'aqara_e1/calibrate', entry_id: state.room.entry_id, climate: state.climate,
-            revision, mounted: true,
-          });
-          result.textContent = text.sent;
-        } catch {
-          result.textContent = text.error;
-        }
-      };
-    }
-    if (state.sources.fault) add('button', text.details).onclick = () => {
-      popup.close();
-      this._moreInfo(state.sources.fault);
-    };
-    if (admin) add('button', text.settings).onclick = () => {
-      popup.close();
-      this._openSchedule(true);
+    const mounted = document.createElement('input');
+    mounted.type = 'checkbox';
+    add('label', text.mounted).prepend(mounted);
+    const run = add('button', text.start);
+    run.dataset.run = '';
+    run.disabled = true;
+    mounted.onchange = () => { run.disabled = !mounted.checked; };
+    run.onclick = async () => {
+      if (!popup.open || !mounted.checked || mounted.disabled || !this._canCalibrate(this._state) ||
+          this._state.room.entry_id !== state.room.entry_id ||
+          this._state?.climate !== state.climate || revision !== this._state.member.calibration_revision) return;
+      mounted.disabled = run.disabled = true;
+      try {
+        await this._hass.callWS({
+          type: 'aqara_e1/calibrate', entry_id: state.room.entry_id, climate: state.climate,
+          revision, mounted: true,
+        });
+        result.textContent = text.sent;
+      } catch {
+        result.textContent = text.error;
+      }
     };
     add('button', AQARA_TEXT[locale].cancel).onclick = () => popup.close();
     popup.onclose = () => {
@@ -1611,7 +1731,8 @@ class AqaraE1Card extends HTMLElement {
     if (!this._hass || !this._config) return;
     const previous = this._state;
     this._state = aqaraState(this._hass, this._config, previous?.roomId);
-    if (this._healthDialog?.open && (this._state?.reason !== previous?.reason ||
+    if (this._healthDialog?.open && (!this._canCalibrate(this._state) ||
+        this._state?.room.entry_id !== previous?.room.entry_id || this._state?.reason !== previous?.reason ||
         this._state?.member.calibration_revision !== previous?.member.calibration_revision))
       this._healthDialog.close();
     if (this._state?.roomId !== previous?.roomId) this._resetIcons();
@@ -1624,7 +1745,7 @@ class AqaraE1Card extends HTMLElement {
         this._state.icons.schedule !== previous.icons.schedule ||
         this._state.icons.sync_mode !== previous.icons.sync_mode)
     ) {
-      this._closePresetMenu();
+      this._closeDialMenu();
     }
     this._face.hidden = !this._state;
     if (!this._state) {
@@ -1741,6 +1862,7 @@ class AqaraE1Card extends HTMLElement {
     }
     this._renderIcons(text, labels);
     this._renderPresets(text);
+    this._renderHealth(locale);
 
     const configuredName = typeof this._config.name === 'string' ? this._config.name.trim() : '';
     const name = configuredName || states[state.climate]?.attributes?.friendly_name || state.climate;
