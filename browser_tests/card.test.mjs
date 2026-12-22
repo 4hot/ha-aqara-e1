@@ -1355,6 +1355,45 @@ describe("Per-valve diagnostics and calibration", () => {
 });
 
 describe("Commands awaiting device reports", () => {
+  async function reloadMap(page) {
+    await page.evaluate((calendar) => {
+      const states = { ...hass.states };
+      delete states[calendar];
+      card.hass = { ...hass, states };
+      card.hass = hass;
+    }, calendar);
+  }
+
+  for (const key of ["ArrowUp", "ArrowDown"]) {
+    for (const sending of [false, true]) {
+      for (const gap of [false, true]) {
+        const title = "temperature " + (sending ? "sending" : "no ACK") + " gap " + gap + " second " + key;
+        test(title, async (t) => {
+          const page = await openCard(t);
+          const member = { ...bindings, valve_ref: "e1" };
+          await report(page, calendar, "on", { members: { [t2]: member } });
+          if (sending) await stallServices(page);
+          const ring = page.locator(".e1-ring");
+          await ring.press("ArrowUp");
+          if (gap) await reloadMap(page);
+          assert.equal(await ring.getAttribute("aria-valuenow"), "23.5");
+          assert.equal(await page.locator(".e1-power").getAttribute("aria-disabled"), "true");
+          await ring.press(key);
+          const expected = sending ? [23.5] : [23.5, key === "ArrowUp" ? 24 : 23];
+          assert.deepEqual((await calls(page)).map((c) => c[2].temperature), expected);
+
+          // A replacement under the same entity name starts from its own target.
+          await report(page, calendar, "on", {
+            members: { [t2]: { ...member, valve_ref: "replacement" } },
+          });
+          assert.equal(await ring.getAttribute("aria-valuenow"), "23");
+          assert.equal(await page.locator(".e1-power").getAttribute("aria-disabled"), "false");
+          assert.equal((await calls(page)).length, expected.length);
+        });
+      }
+    }
+  }
+
   for (const renamed of [false, true]) {
     for (const field of ["child_lock", "valve_detection"]) {
       test((renamed ? "Renamed" : "Unchanged") + " pending " + field + " command", async (t) => {
@@ -1408,14 +1447,7 @@ describe("Commands awaiting device reports", () => {
           await button.press("Enter");
         }
         assert.equal(await button.getAttribute("aria-busy"), "true");
-        if (gap) {
-          await page.evaluate((calendar) => {
-            const states = { ...hass.states };
-            delete states[calendar];
-            card.hass = { ...hass, states };
-            card.hass = hass;
-          }, calendar);
-        }
+        if (gap) await reloadMap(page);
         assert.equal(await button.getAttribute("aria-busy"), "true");
         await button.press("Enter");
         assert.ok(await presetMenu(page).isHidden());

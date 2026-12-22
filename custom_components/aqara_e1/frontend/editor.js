@@ -2100,22 +2100,24 @@ class ScheduleEditor extends HTMLElement {
     }
   }
 
+  watchedSwitches(data) {
+    // Include possible additions. A new E1 must already have Schedule off,
+    // and the user may change that switch while the room draft is open.
+    return this.room
+      ? [
+          ...data.members,
+          ...data.candidates.thermostats.filter((m) => !data.settings.thermostats.includes(m.entity_id)),
+        ]
+      : data.members;
+  }
+
   // Reports can arrive while a load/save is in flight. Check the current
   // climate and switch before accepting the response as our new baseline.
   updateSwitches(reset = false) {
     if (reset) this.switchStates = new Map();
     let changed = false;
-    // Include possible additions. A new E1 must already have Schedule off,
-    // and the user may change that switch while the room draft is open.
-    const watched = this.room
-      ? [
-          ...this.data.members,
-          ...this.data.candidates.thermostats.filter(
-            (m) => !this.data.settings.thermostats.includes(m.entity_id),
-          ),
-        ]
-      : this.data.members;
-    for (const member of watched) {
+    const recheck = [];
+    for (const member of this.watchedSwitches(this.data)) {
       const id = member.entity_id;
       const climate = this._hass.states?.[id];
       const offline =
@@ -2124,10 +2126,12 @@ class ScheduleEditor extends HTMLElement {
       const value = state?.attributes?.restored || state?.attributes?.assumed_state ? null : state?.state;
       const previous = this.switchStates.get(id);
       if (previous?.offline === offline && previous.value === value) continue;
-      this.switchStates.set(id, { offline, value });
+      const report = { offline, value };
+      this.switchStates.set(id, report);
       const live = !offline && (value === "on" || value === "off") ? value === "on" : null;
       // On initial disagreement, never infer Off from missing data or hide
       // an active program. Later reports replace the snapshot as usual.
+      if (reset && live === false && member.native !== false) recheck.push({ member, report });
       if (!reset) member.native = live;
       else if (live === null || member.native == null) member.native = null;
       else member.native = live || member.native;
@@ -2136,10 +2140,43 @@ class ScheduleEditor extends HTMLElement {
     if (!changed) return;
     this.data.can_enable = (!reset || this.data.can_enable) && this.data.mqtt_connected &&
       this.data.members.every((m) => m.native !== null);
-    if (reset) return;
+    if (reset) {
+      if (recheck.length && this.data.mqtt_connected) void this.confirmNativeOff(recheck);
+      return;
+    }
     this.feedback = null;
     // Keep the result of a failed save visible even if a late MQTT report arrives.
     if (!this.outcomes && ["native_active", "unavailable"].includes(this.error)) this.error = null;
+    this.status();
+  }
+
+  // One read for the whole room. Never replay a save or replace the draft.
+  async confirmNativeOff(pending) {
+    const { request, data } = this;
+    let fresh;
+    try {
+      fresh = await this._hass.callWS({
+        type: this.room ? "aqara_e1/room/get" : "aqara_e1/schedule/get",
+        entry_id: data.entry_id,
+      });
+    } catch {
+      // Keep the conservative warning until a live change or manual reload.
+      return;
+    }
+    if (this.request !== request || this.data !== data || !fresh?.mqtt_connected ||
+        fresh.entry_id !== data.entry_id || fresh.version !== data.version) return;
+    const watched = this.watchedSwitches(fresh);
+    let changed = false;
+    for (const { member, report } of pending) {
+      // A newer report wins even if the state went On and back to Off.
+      if (this.switchStates.get(member.entity_id) !== report) continue;
+      const current = watched.find((m) => m.entity_id === member.entity_id);
+      if (current?.native !== false || current.native_entity_id !== member.native_entity_id) continue;
+      member.native = false;
+      changed = true;
+    }
+    if (!changed) return;
+    data.can_enable = fresh.can_enable && data.members.every((m) => m.native !== null);
     this.status();
   }
 

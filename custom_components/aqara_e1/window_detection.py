@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta
 
 from homeassistant.components import mqtt, persistent_notification
+from homeassistant.config_entries import ConfigEntry, ConfigEntryDisabler
 from homeassistant.const import (
     EVENT_CALL_SERVICE,
     EVENT_HOMEASSISTANT_STOP,
@@ -24,7 +25,7 @@ from homeassistant.helpers.translation import async_get_translations
 from homeassistant.util import dt as dt_util
 from homeassistant.util.hass_dict import HassKey
 
-from .const import CONF_WINDOWS, DOMAIN
+from .const import CONF_EXTRA_THERMOSTATS, CONF_UNIQUE_ID, CONF_WINDOWS, DOMAIN
 from .discovery import mqtt_sibling
 from .protection import CONF_PROTECTION, member_policy, protection_options
 from .switch_targets import async_targeted_switches, switch_command
@@ -87,6 +88,19 @@ async def async_keep_detector_edits(
         handled.update(changes)
         for detector in detectors:
             await detector.async_keep_edits(changes)
+
+
+def valve_owners(hass: HomeAssistant, uid: str) -> list[ConfigEntry]:
+    """Find both primary and paired claims, including disabled rooms."""
+    return [
+        entry
+        for entry in hass.config_entries.async_entries(DOMAIN)
+        if entry.unique_id == uid
+        or any(
+            member.get(CONF_UNIQUE_ID) == uid
+            for member in entry.options.get(CONF_EXTRA_THERMOSTATS, [])
+        )
+    ]
 
 
 def _identity(hass, uid, name):
@@ -381,16 +395,21 @@ async def async_release_detector(
         registry, registry.async_get(climate), "switch", "switch_window_detection"
     )
 
-    def valid(candidate: str) -> bool:
+    def same_valve(candidate: str) -> bool:
         return bool(
             mqtt.is_connected(hass)
-            and owns()
             and _identity(hass, uid, candidate) == data
             and (current := registry.async_get(data["climate"]))
             and _live(hass, current.entity_id) in ("heat", "off")
         )
 
-    if not name or not valid(name) or _live(hass, name) not in ("on", "off"):
+    if (
+        not uid
+        or not name
+        or not owns()
+        or not same_valve(name)
+        or _live(hass, name) not in ("on", "off")
+    ):
         _warn(hass, issue, climate)
         return
     # An authorized OFF may leave the state unchanged while storage is busy.
@@ -401,8 +420,28 @@ async def async_release_detector(
         ir.async_delete_issue(hass, DOMAIN, issue)
         return
 
+    owners = valve_owners(hass, uid)
+    if len(owners) > 1:
+        _warn(hass, issue, climate)
+        return
+    original = owners[0] if owners else None
+
+    def accept_reply(candidate: str) -> bool:
+        # A disable or removal can end write authority during the grace period.
+        # Only a reply from this detector without a new owner can resolve it.
+        if not same_valve(candidate):
+            return False
+        current = valve_owners(hass, uid)
+        return not current or (
+            len(current) == 1
+            and current[0] is original
+            and (original.disabled_by is ConfigEntryDisabler.USER or owns())
+        )
+
     context = Context()
-    stop = _watch_return(hass, issue, climate, name, data["switch"], context, valid)
+    stop = _watch_return(
+        hass, issue, climate, name, data["switch"], context, accept_reply
+    )
     try:
         async with asyncio.timeout(_SEND_SECONDS):
             await hass.services.async_call(

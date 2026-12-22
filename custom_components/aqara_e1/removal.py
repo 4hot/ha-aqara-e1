@@ -16,7 +16,6 @@ from homeassistant.helpers.event import async_track_state_change_event
 
 from .const import (
     CONF_CLIMATE,
-    CONF_EXTRA_THERMOSTATS,
     CONF_INPUT_BINDINGS,
     CONF_SELECT,
     CONF_UNIQUE_ID,
@@ -24,8 +23,9 @@ from .const import (
     DOMAIN,
 )
 from .discovery import mqtt_sibling, trusted_input
+from .guard import ready_for_handoff
 from .schedule import TemporaryTarget, manual_target, native_state, schedule_store
-from .window_detection import async_release_detector
+from .window_detection import async_release_detector, valve_owners
 from .windows import Snapshot, snapshot_store
 
 _LOGGER = logging.getLogger(__name__)
@@ -47,15 +47,7 @@ def _devices(
         disabling is not None and disabling.disabled_by is not ConfigEntryDisabler.USER
     ):
         return None
-    owners = [
-        entry
-        for entry in hass.config_entries.async_entries(DOMAIN)
-        if entry.unique_id == uid
-        or any(
-            member.get(CONF_UNIQUE_ID) == uid
-            for member in entry.options.get(CONF_EXTRA_THERMOSTATS, [])
-        )
-    ]
+    owners = valve_owners(hass, uid)
     # Disabling leaves the owning entry in the registry. Deletion removes it.
     if owners != ([disabling] if disabling is not None else []):
         return None
@@ -99,6 +91,7 @@ async def _handoff(
     def safe() -> bool:
         return (
             available()
+            and ready_for_handoff(hass, climate)
             and (probe := _live(hass, source)) is not None
             and probe.state == "internal"
             and all(

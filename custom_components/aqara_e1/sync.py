@@ -1,6 +1,7 @@
 """Mirror reported E1 setpoints, operating modes and presets within one room."""
 
 import logging
+from collections import deque
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -35,6 +36,17 @@ _SERVICES = {
     "temperature": "set_temperature",
 }
 type Value = str | float
+type _Replies = dict[Value, deque[datetime]]
+
+
+def _consume(replies: _Replies, value: Value) -> bool:
+    """Match one report to the oldest unexpired command for this value."""
+    if not (deadlines := replies.get(value)):
+        return False
+    deadlines.popleft()
+    if not deadlines:
+        del replies[value]
+    return True
 
 
 def _available(state: State | None) -> TypeGuard[State]:
@@ -128,7 +140,7 @@ class RoomSync:
         self._pending: dict[str, dict[str, tuple[str, Value]]] = {
             member: {} for member in members
         }
-        self._expected: dict[tuple[str, str], dict[Value, datetime]] = {}
+        self._expected: dict[tuple[str, str], _Replies] = {}
         self._before_offline: dict[str, dict[str, Value | None]] = {}
         self._away = {member: AwayTransition() for member in members}
         self._resume_at: dict[str, datetime | None] = {}
@@ -169,7 +181,8 @@ class RoomSync:
             )
             for key in self._keys
             if _available(state) or key in previous
-            for value, deadline in self._outstanding(name, key).items()
+            for value, deadlines in self._outstanding(name, key).items()
+            for deadline in deadlines
         )
 
     def save_pauses(self, entry_id: str) -> None:
@@ -241,16 +254,12 @@ class RoomSync:
                 for ack in pause.confirmations:
                     if ack.deadline <= now or ack.field not in self._keys:
                         continue
-                    if not _available(state):
-                        self._before_offline.setdefault(name, {})[ack.field] = (
-                            ack.previous
-                        )
-                    elif (
-                        ack.value != ack.previous
-                        and _value(state, ack.field) == ack.value
-                    ):
-                        continue
-                    self._outstanding(name, ack.field)[ack.value] = ack.deadline
+                    replies = self._expected.setdefault((name, ack.field), {})
+                    replies.setdefault(ack.value, deque()).append(ack.deadline)
+                    self._before_offline.setdefault(name, {})[ack.field] = ack.previous
+                # One observed change can confirm just one of several identical
+                # commands, whether it arrives here or on a later reconnect.
+                self._acknowledge_paused(name, None, state)
                 # Only a previously live E1 can be returning from an outage.
                 # A room reload must neither restart the grace period nor
                 # apply one to a newly discovered thermostat's first edit.
@@ -308,11 +317,13 @@ class RoomSync:
             for name in self._members
         }
 
-    def _outstanding(self, member: str, key: str) -> dict[Value, datetime]:
+    def _outstanding(self, member: str, key: str) -> _Replies:
         now = dt_util.utcnow()
         outstanding = self._expected.setdefault((member, key), {})
-        for value, deadline in list(outstanding.items()):
-            if deadline <= now:
+        for value, deadlines in list(outstanding.items()):
+            while deadlines and deadlines[0] <= now:
+                deadlines.popleft()
+            if not deadlines:
                 del outstanding[value]
         return outstanding
 
@@ -336,7 +347,7 @@ class RoomSync:
             # A cached Heat accompanying a sensor update is not the answer
             # to the second of two still outstanding Off and Heat commands.
             if value is not None and value != before:
-                self._outstanding(source, key).pop(value, None)
+                _consume(self._outstanding(source, key), value)
 
     @property
     def deadlines(self) -> Iterator[datetime | None]:
@@ -512,8 +523,8 @@ class RoomSync:
                 continue
             # A mirrored Away command can take longer than the unsolicited
             # split reports. Do not copy its frost target back to the sender.
-            if until := self._outstanding(source, "preset_mode").get("away"):
-                transition.deadline = until
+            if deadlines := self._outstanding(source, "preset_mode").get("away"):
+                transition.deadline = deadlines[-1]
                 continue
             transition.reset()
             new = self.hass.states.get(source)
@@ -546,7 +557,7 @@ class RoomSync:
             if value is None or value == previous:
                 continue
             outstanding = self._outstanding(source, key)
-            if outstanding.pop(value, None):
+            if _consume(outstanding, value):
                 if key != "temperature":
                     mode_ack = True
                 continue
@@ -570,8 +581,9 @@ class RoomSync:
             if self._away[source].dial_from and _value(new, "temperature") != _value(
                 old, "temperature"
             ):
+                # A Heat reply with a sudden 5 °C is not a dial edit.
+                # Keep the independent deadline for a delayed reset Off.
                 self._away[source].reset()
-                self._minimum_until.pop(source, None)
         if not changes:
             return set()
         for key in changes:
@@ -724,7 +736,11 @@ class RoomSync:
                 self._away[target].early_target = (
                     value if _value(state, "preset_mode") == "away" else None
                 )
-            outstanding[value] = dt_util.utcnow() + _ACK_TIMEOUT
+            # Register before dispatch, including another command for the
+            # same value. An E1 may answer during the service call itself.
+            deadlines = outstanding.setdefault(value, deque())
+            deadline = dt_util.utcnow() + _ACK_TIMEOUT
+            deadlines.append(deadline)
             try:
                 await self.hass.services.async_call(
                     "climate",
@@ -734,5 +750,9 @@ class RoomSync:
                     blocking=True,
                 )
             except (HomeAssistantError, TimeoutError) as err:
-                outstanding.pop(value, None)
+                # Roll back only this attempt, preserving older replies.
+                if deadlines and deadlines[-1] is deadline:
+                    deadlines.pop()
+                    if not deadlines:
+                        del outstanding[value]
                 _LOGGER.warning("Room sync failed for %s (%s)", key, type(err).__name__)

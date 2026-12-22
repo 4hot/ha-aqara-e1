@@ -1772,7 +1772,9 @@ class AqaraE1Card extends HTMLElement {
     this._face.hidden = !this._state;
     if (!this._state) {
       this._cancelTurn();
-      this._clearPending();
+      // Keep the last submitted step and its original deadline across a room
+      // reload only when _owner can identify the returning physical valve.
+      if (!this._owner?.valve) this._clearPending();
       this._name.textContent = AQARA_TEXT[aqaraLocale(this._hass, this._config)].select;
       this._details.hidden = this._errorElement.hidden = true;
       return;

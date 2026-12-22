@@ -21,6 +21,27 @@ _SIGNALS = {
 }
 
 
+def ready_for_handoff(hass: HomeAssistant, climate: str) -> bool:
+    """Check optional E1 signals even after the room's guard has unloaded."""
+    registry = er.async_get(hass)
+    item = registry.async_get(climate)
+    for key, fault in _FAULT.items():
+        name = mqtt_sibling(registry, item, "binary_sensor", key)
+        if not name:
+            continue
+        # A registered diagnostic that went offline cannot clear a fault.
+        state = hass.states.get(name)
+        if (
+            not state
+            or state.attributes.get("restored")
+            or state.attributes.get("assumed_state")
+            or state.state not in ("on", "off")
+            or state.state == fault
+        ):
+            return False
+    return True
+
+
 @dataclass(frozen=True)
 class GuardPause:
     """Diagnostic evidence only. A reload must not restart a settling timer."""

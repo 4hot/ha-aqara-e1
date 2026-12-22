@@ -464,6 +464,73 @@ test("a lost input is named and cancelling its removal sends no confirmation", a
   assert.ok(await page.locator("#e1-save").isEnabled());
 });
 
+for (const snapshotValue of ["on", "unavailable", "off"]) {
+  for (const during of [false, true]) {
+    test("received native OFF " + (during ? "during" : "after") + " WS load from " + snapshotValue, async (t) => {
+      const page = await open(t, { step: 3 });
+      await page.evaluate(({ snapshotValue, during }) => {
+        const original = hass.callWS;
+        const readback = new Promise((resolve) => { window.confirmOff = resolve; });
+        window.updateNative = (state, name) => {
+          const sw = { state, attributes: { friendly_name: name } };
+          window.hass = { ...hass, states: { ...hass.states, "switch.t3": sw } };
+          editor.hass = hass;
+        };
+        updateNative(snapshotValue, "Before");
+        let first = true;
+        hass.callWS = async (message) => {
+          const data = await original(message);
+          if (!first) {
+            await readback;
+            return data;
+          }
+          first = false;
+          const native = snapshotValue === "unavailable" ? null : snapshotValue === "on";
+          data.members[1].native = data.candidates.thermostats[1].native = native;
+          data.can_enable = native !== null;
+          if (during) updateNative("off", "During");
+          return data;
+        };
+      }, { snapshotValue, during });
+
+      const reload = async () => {
+        page.once("dialog", (dialog) => dialog.accept());
+        await page.locator("#e1-reload").click();
+        await page.locator("#e1-rows>.empty").waitFor({ state: "visible" });
+      };
+      const addPlan = async () => {
+        await page.locator("#e1-add").click();
+        await page.locator("#e1-enabled").check();
+      };
+      await page.locator("#e1-add").click();
+      await reload();
+      await addPlan();
+      if (!during) await page.evaluate(() => updateNative("off", "After"));
+      await page.evaluate(() => updateNative("off", "Same value"));
+      const save = page.locator("#e1-save");
+      const warning = page.locator("#e1-warning");
+      const conflict = during && snapshotValue !== "off";
+      if (conflict) {
+        // An attribute-only update cannot clear a stale warning without a second read.
+        assert.equal(await save.isDisabled(), snapshotValue === "unavailable");
+        assert.ok(await warning.isVisible());
+      }
+      await page.evaluate(() => confirmOff());
+      await warning.waitFor({ state: "hidden" });
+      assert.ok(await save.isEnabled());
+      assert.equal(await page.locator("#e1-rows>div").count(), 1);
+      assert.ok(await page.locator("#e1-enabled").isChecked());
+      const reads = await page.evaluate(() => calls);
+      assert.equal(reads.length, conflict ? 3 : 2);
+      for (const msg of reads) assert.deepEqual(msg, { type: "aqara_e1/room/get", entry_id: "room42" });
+      await reload();
+      await addPlan();
+      assert.ok(await save.isEnabled());
+      assert.ok(await warning.isHidden());
+    });
+  }
+}
+
 for (const during of [false, true]) {
   for (const kind of ["assumed_state", "restored", "unknown", "unavailable", "on"]) {
     test("Native " + kind + (during ? " while reloading" : " after reload"), async (t) => {
