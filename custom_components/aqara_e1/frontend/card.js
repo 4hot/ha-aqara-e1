@@ -22,6 +22,36 @@ const CONFIRMATION_TIMEOUT = 6000;
 const MODE_CONFIRMATION_TIMEOUT = 30_000;
 const HOLD_DELAY = 650;
 
+const HEALTH_TEXT = {
+  en: {
+    title: 'Thermostat health', ok: 'Ready', recovering: 'Restoring settings', offline: 'Unavailable',
+    uncalibrated: 'Calibration required', setup: 'Check the mounting and calibration',
+    valve_alarm: 'Valve alarm. Check the radiator valve.', failed: 'Check the settings and sensor connection',
+    mounted: 'I confirm this E1 is securely mounted on its radiator. The motor will move.',
+    start: 'Start calibration', settings: 'Protection and recovery', details: 'Valve alarm details',
+    managed: 'Controlled by protection settings', sent: 'Request sent. Wait for the thermostat to report the result.',
+    error: 'Could not start calibration. Check the valve and its connection before trying again.',
+  },
+  ru: {
+    title: 'Состояние термоголовки', ok: 'Всё в порядке', recovering: 'Восстановление настроек', offline: 'Нет связи',
+    uncalibrated: 'Требуется калибровка', setup: 'Проверьте установку и калибровку',
+    valve_alarm: 'Ошибка клапана. Проверьте клапан радиатора.', failed: 'Проверьте настройки и связь с датчиками',
+    mounted: 'Подтверждаю, что эта E1 надёжно закреплена на радиаторе. Привод начнёт движение.',
+    start: 'Запустить калибровку', settings: 'Защита и восстановление', details: 'Состояние клапана',
+    managed: 'Управляется настройками защиты', sent: 'Команда отправлена. Дождитесь ответа термоголовки.',
+    error: 'Не удалось запустить калибровку. Проверьте клапан и связь с термоголовкой.',
+  },
+  uk: {
+    title: 'Стан термоголовки', ok: 'Усе гаразд', recovering: 'Відновлення налаштувань', offline: 'Немає зв’язку',
+    uncalibrated: 'Потрібне калібрування', setup: 'Перевірте встановлення та калібрування',
+    valve_alarm: 'Помилка клапана. Перевірте клапан радіатора.', failed: 'Перевірте налаштування та зв’язок із датчиками',
+    mounted: 'Підтверджую, що ця E1 надійно закріплена на радіаторі. Привід почне рух.',
+    start: 'Запустити калібрування', settings: 'Захист і відновлення', details: 'Стан клапана',
+    managed: 'Керування в налаштуваннях захисту', sent: 'Команду надіслано. Дочекайтеся відповіді термоголовки.',
+    error: 'Не вдалося запустити калібрування. Перевірте клапан і зв’язок із термоголовкою.',
+  },
+};
+
 const AQARA_TEXT = {
   en: {
     climate: 'Thermostat',
@@ -301,7 +331,7 @@ function aqaraState(hass, config, previous) {
   const roomId = roomFor(states, climate, previous);
   if (!roomId) return;
   const room = states[roomId].attributes;
-  const member = room.members[climate];
+  const member = { ...room.members[climate] };
   const thermostat = states[climate];
   const mode = reported(thermostat);
   const attributes = thermostat?.attributes ?? {};
@@ -324,6 +354,8 @@ function aqaraState(hass, config, previous) {
   const battery = numberValue(reported(states[member.battery]));
   const percent = battery !== null && battery >= 0 && battery <= 100 ? battery : null;
   const enabled = binary(states[roomId]);
+  const health = member.health && (mode ? member.health : 'unavailable');
+  const reason = health === 'unavailable' ? 'offline' : member.health_reason;
   let phase = enabled === false ? 'disabled' : 'unavailable';
   if (enabled === true && Object.hasOwn(AQARA_TEXT.en.phases, member.phase)) phase = member.phase;
 
@@ -345,7 +377,7 @@ function aqaraState(hass, config, previous) {
     battery: percent === null ? null : true,
     connected: !!mode,
     preset: preset === 'unknown' ? null : true,
-    fault: binary(states[member.valve_alarm]),
+    fault: health ? (health === 'unavailable' ? null : health === 'attention') : binary(states[member.valve_alarm]),
     window_open: typeof opened === 'boolean' ? opened : null,
     schedule: enabled,
   };
@@ -391,6 +423,9 @@ function aqaraState(hass, config, previous) {
     climate,
     roomId,
     room,
+    member,
+    health,
+    reason,
     phase,
     sources,
     icons,
@@ -727,6 +762,31 @@ const AQARA_STYLE = `
   [data-icon="fault"]:not([data-unknown]) svg {
     filter: drop-shadow(0 0 2px currentColor);
   }
+  [data-icon="fault"][data-health="recovering"]:not([data-active]):not([data-unknown]) {
+    color: #ffac47;
+  }
+  .e1-health {
+    box-sizing: border-box;
+    background: var(--card-background-color, #202020);
+    color: var(--primary-text-color, #eee);
+    border: 1px solid var(--divider-color, #555);
+    width: min(390px, 94vw);
+    padding: 21px;
+    border-radius: 20px;
+    font: 14px/1.45 var(--primary-font-family, sans-serif);
+    overflow-wrap: anywhere;
+  }
+  .e1-health::backdrop { background: #0008 }
+  .e1-health h3 { font-size: 17px; margin: 0 }
+  .e1-health label { display: flex; gap: 10px; align-items: flex-start; margin: 14px 0 }
+  .e1-health input { width: 20px; height: 20px; flex-shrink: 0; accent-color: var(--primary-color, #009cc9) }
+  .e1-health button {
+    font: inherit; font-weight: 500; border: 0; border-radius: 24px;
+    padding: 10px 12px; min-height: 44px; cursor: pointer; background: transparent;
+    color: var(--primary-color, #05aada); width: 100%; margin-top: 4px;
+  }
+  .e1-health button[data-run] { background: var(--primary-color, #008fb8); color: var(--text-primary-color, white) }
+  .e1-health button:disabled { opacity: .48; cursor: default }
   .e1-icon-button .e1-alternate {
     display: none;
   }
@@ -1348,6 +1408,7 @@ class AqaraE1Card extends HTMLElement {
           return;
         }
         if (field === 'preset') this._togglePresetMenu(button);
+        else if (field === 'fault' && this._state?.health) this._showHealth();
         else if (SWITCH_FIELDS.has(field)) void this._toggleSwitch(field);
         else this._moreInfo(this._state?.sources[field]);
       });
@@ -1410,6 +1471,7 @@ class AqaraE1Card extends HTMLElement {
   }
 
   _resetIcons() {
+    this._healthDialog?.close();
     this._closePresetMenu();
     this._cancelHold();
     this._held = false;
@@ -1424,14 +1486,75 @@ class AqaraE1Card extends HTMLElement {
     );
   }
 
-  _openSchedule() {
+  _showHealth() {
+    const state = this._state;
+    if (!state || this._healthDialog?.open) return;
+    const locale = aqaraLocale(this._hass, this._config);
+    const text = HEALTH_TEXT[locale];
+    const popup = document.createElement('dialog');
+    this._healthDialog = popup;
+    popup.className = 'e1-health';
+    popup.setAttribute('aria-label', text.title);
+    const add = (tag, value) => {
+      const el = document.createElement(tag);
+      el.textContent = value;
+      popup.append(el);
+      return el;
+    };
+    add('h3', text.title + ' · ' + this._name.textContent);
+    const result = add('p', state.climate + ' · ' + (text[state.reason] || text.offline));
+    result.setAttribute('role', 'status');
+    const revision = state.member.calibration_revision;
+    const admin = this._hass.user?.is_admin;
+    if (admin && revision && ['uncalibrated', 'setup'].includes(state.reason)) {
+      const mounted = document.createElement('input');
+      mounted.type = 'checkbox';
+      add('label', text.mounted).prepend(mounted);
+      const run = add('button', text.start);
+      run.dataset.run = '';
+      run.disabled = true;
+      mounted.onchange = () => { run.disabled = !mounted.checked; };
+      run.onclick = async () => {
+        if (!mounted.checked || mounted.disabled || !this._hass.user?.is_admin ||
+            this._state?.climate !== state.climate || revision !== this._state.member.calibration_revision) return;
+        mounted.disabled = run.disabled = true;
+        try {
+          await this._hass.callWS({
+            type: 'aqara_e1/calibrate', entry_id: state.room.entry_id, climate: state.climate,
+            revision, mounted: true,
+          });
+          result.textContent = text.sent;
+        } catch {
+          result.textContent = text.error;
+        }
+      };
+    }
+    if (state.sources.fault) add('button', text.details).onclick = () => {
+      popup.close();
+      this._moreInfo(state.sources.fault);
+    };
+    if (admin) add('button', text.settings).onclick = () => {
+      popup.close();
+      this._openSchedule(true);
+    };
+    add('button', AQARA_TEXT[locale].cancel).onclick = () => popup.close();
+    popup.onclose = () => {
+      popup.remove();
+      if (this._healthDialog === popup) this._healthDialog = null;
+    };
+    this.shadowRoot.append(popup);
+    popup.showModal();
+  }
+
+  _openSchedule(protection = false) {
     const id = this._state?.room.entry_id;
     if (!this._hass.user?.is_admin || !id) {
       this._error = id ? 'admin' : 'cannot';
       this._render();
       return;
     }
-    history.pushState(null, '', '/aqara-e1-schedule?entry_id=' + encodeURIComponent(id));
+    const section = protection ? '&room=1&step=4' : '';
+    history.pushState(null, '', '/aqara-e1-schedule?entry_id=' + encodeURIComponent(id) + section);
     window.dispatchEvent(new CustomEvent('location-changed', { detail: { replace: false } }));
   }
 
@@ -1442,7 +1565,7 @@ class AqaraE1Card extends HTMLElement {
 
   async _toggleSwitch(field) {
     const state = this._state;
-    if (!state || this._switches.has(field)) return;
+    if (!state || this._switches.has(field) || state.member[field + '_policy']) return;
     const entity = state.sources[field];
     const current = state.icons[field];
     if (field === 'schedule' && current !== true) {
@@ -1488,6 +1611,9 @@ class AqaraE1Card extends HTMLElement {
     if (!this._hass || !this._config) return;
     const previous = this._state;
     this._state = aqaraState(this._hass, this._config, previous?.roomId);
+    if (this._healthDialog?.open && (this._state?.reason !== previous?.reason ||
+        this._state?.member.calibration_revision !== previous?.member.calibration_revision))
+      this._healthDialog.close();
     if (this._state?.roomId !== previous?.roomId) this._resetIcons();
     // Discard a pending choice if its target, preset or schedule context has changed.
     if (
@@ -1540,6 +1666,10 @@ class AqaraE1Card extends HTMLElement {
       const available = !!this._hass.states[state.sources[field]];
       const hint = field === 'preset' ? text.choose_preset : writable ? text.toggle : text.info;
       const label = [text[field], labels[field]];
+      const diagnostic = field === 'fault' && !!state.health;
+      if (field === 'fault') button.dataset.health = state.health || '';
+      const managed = writable && state.member[field + '_policy'];
+      if (managed) label.push(HEALTH_TEXT[aqaraLocale(this._hass, this._config)].managed);
       if (field === 'preset') button.dataset.preset = state.preset;
       if (field === 'battery') {
         button.dataset.level = state.charge;
@@ -1555,7 +1685,8 @@ class AqaraE1Card extends HTMLElement {
       const disabled =
         (field === 'preset' && !this._canChoosePreset) ||
         pending ||
-        (!calendar &&
+        !!managed ||
+        (!calendar && !diagnostic &&
           (!available || (writable && (value === null || typeof this._hass.callService !== 'function'))));
       button.setAttribute('aria-disabled', disabled);
       if (calendar) {
@@ -1601,6 +1732,7 @@ class AqaraE1Card extends HTMLElement {
       preset: text.presets[state.preset] ?? text.unknown,
       sensor: sensor === 'external' ? text.external : sensor === 'internal' ? text.internal : text.unknown,
       ventilation: Object.hasOwn(text.airing, ventilation) ? text.airing[ventilation] : text.unknown,
+      fault: state.health ? HEALTH_TEXT[locale][state.reason] : undefined,
       schedule: text.phases[state.phase],
     };
     for (const [key, value] of Object.entries(state.icons)) {

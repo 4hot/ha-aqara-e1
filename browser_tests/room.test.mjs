@@ -1,0 +1,346 @@
+// Exercise the real panel in Chromium with an isolated, revisioned HA transport.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { browser } from "./browser.mjs";
+
+const ids = ["climate.t2", "climate.t3"];
+const sensors = ["sensor.first", "sensor.second"];
+const policy = {
+  child_lock: "remember",
+  window_detection: "auto",
+  valve_detection: "remember",
+  sensor: "auto",
+  schedule: "auto",
+  calibration: "prompt",
+};
+const entries = (names) => names.map((entity_id) => ({ entity_id, name: entity_id.split(".")[1] }));
+function snapshot(entry_id) {
+  const fresh = entry_id === "new";
+  const thermostats = entries([...ids, "climate.t4"]).map((m, i) => ({
+    ...m,
+    unique_id: "uid" + i,
+    native: false,
+    native_entity_id: "switch." + m.name,
+  }));
+  return {
+    entry_id,
+    version: "r1",
+    title: fresh ? "" : "t2 + t3",
+    mqtt_connected: true,
+    can_enable: true,
+    candidates: {
+      thermostats,
+      temperature_sensors: entries([...sensors, "sensor.third"]),
+      windows: entries(Array.from({ length: 6 }, (_, i) => "binary_sensor.w" + i)),
+    },
+    hidden: [],
+    lost: [],
+    members: fresh ? [] : thermostats.slice(0, 2).map((m) => ({ ...m, manual: 22.5 })),
+    settings: {
+      thermostats: fresh ? [] : ids,
+      sync_temperature: false,
+      sync_mode: false,
+      temperature_sensors: fresh ? [] : sensors,
+      temperature_mode: "average",
+      fallback_delay: 5,
+      windows: [],
+      action: "away",
+      open_delay: 3,
+      close_delay: 20,
+      protection: {
+        enabled: true,
+        delay: 30,
+        retries: 3,
+        retry_delay: 10,
+        notify_error: true,
+        notify_success: false,
+        members: fresh ? {} : { uid0: { ...policy }, uid1: { ...policy } },
+      },
+    },
+    schedule: { enabled: false, week: [[], [], [], [], [], [], []] },
+  };
+}
+async function open(
+  t,
+  { width = 980, language = "en", step = 0, entry = "room42", error, override = {} } = {},
+) {
+  const page = await browser.newPage({ viewport: { width, height: 820 }, hasTouch: width < 500 });
+  page.setDefaultTimeout(3500);
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  t.after(async () => {
+    await page.close();
+    assert.deepEqual(errors, []);
+  });
+  await page.route("**/*", (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname === "/aqara-e1-schedule")
+      return route.fulfill({
+        contentType: "text/html",
+        body: '<!doctype html><meta charset="utf-8"><style>body{margin:0}</style><script type="module" src="/editor.js"></script>',
+      });
+    if (pathname === "/editor.js")
+      return route.fulfill({
+        contentType: "text/javascript",
+        path: "custom_components/aqara_e1/frontend/editor.js",
+      });
+    if (pathname === "/aqara_e1_static/icon.png")
+      return route.fulfill({ contentType: "image/png", path: "custom_components/aqara_e1/brand/icon.png" });
+    errors.push(pathname);
+    return route.abort();
+  });
+  await page.goto("https://ha.example.test/aqara-e1-schedule?entry_id=" + entry + "&room=1&step=" + step);
+  await page.evaluate(
+    ({ data, language, error }) => {
+      window.calls = [];
+      window.editor = document.createElement("aqara-e1-schedule");
+      window.hass = {
+        language,
+        themes: { darkMode: language === "ru" },
+        config: { time_zone: "Europe/Kyiv" },
+        states: {
+          "sensor.first": { state: "20", attributes: { unit_of_measurement: "°C" } },
+          "sensor.second": { state: "75.2", attributes: { unit_of_measurement: "°F" } },
+          "sensor.third": { state: "unknown", attributes: { unit_of_measurement: "°C" } },
+          ...Object.fromEntries(
+            data.candidates.thermostats.map((m) => [m.native_entity_id, { state: m.native ? "on" : "off" }]),
+          ),
+        },
+        async callWS(message) {
+          calls.push(structuredClone(message));
+          if (message.type === "aqara_e1/room/get") return structuredClone(data);
+          if (message.type !== "aqara_e1/room/save") throw Error("unexpected WS operation");
+          if (error) {
+            const issue = error;
+            error = null;
+            throw issue;
+          }
+          data = {
+            ...data,
+            settings: message.settings,
+            schedule: message.schedule,
+            version: "r2",
+            entry_id: "room42",
+            members: message.settings.thermostats.map((id) => ({
+              ...data.candidates.thermostats.find((m) => m.entity_id === id),
+              manual: 22.5,
+            })),
+          };
+          return structuredClone(data);
+        },
+      };
+      editor.hass = hass;
+      document.body.append(editor);
+    },
+    { data: { ...snapshot(entry), ...override }, language, error },
+  );
+  await page.locator(".room-pane > h2").waitFor();
+  return page;
+}
+
+for (const [language, width, heading] of [
+  ["ru", 980, "Термостаты"],
+  ["en", 390, "Thermostats"],
+  ["uk", 320, "Термостати"],
+]) {
+  test(language + " room settings at " + width + "px", async (t) => {
+    const page = await open(t, { language, width });
+    assert.ok((await page.locator(".room-pane > h2").textContent()).includes(heading));
+    assert.equal(await page.locator(".jump").isVisible(), width < 500);
+    for (let i = 0; i < 5; i++) {
+      if (width < 500) await page.locator(".jump").click();
+      await page.locator("nav button").nth(i).click();
+      assert.equal(
+        await page.locator(".room-pane").evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+        true,
+        "pane " + i,
+      );
+      assert.equal(
+        await page.locator("article").evaluate((el) => el.scrollWidth <= el.clientWidth + 1),
+        true,
+      );
+    }
+    assert.equal(await page.locator("#e1-save").isDisabled(), true);
+    assert.deepEqual(await page.evaluate(() => calls), [{ type: "aqara_e1/room/get", entry_id: "room42" }]);
+  });
+}
+
+test("edit all five sections and save one revision without leaving", async (t) => {
+  const page = await open(t);
+  const go = (i) => page.locator("nav button").nth(i).click();
+  const field = (key) => page.locator('[name="' + key + '"]');
+  await field("sync_mode").check();
+  await field("sync_temperature").check();
+  await go(1);
+  assert.equal(await page.locator(".room-form .apart output").first().innerText(), "22 °C");
+  await page.locator('[data-group="temperature_mode"] button').last().click();
+  const handle = page.locator(".drag").first(),
+    destination = page.locator(".room-item").last();
+  await handle.dragTo(destination);
+  assert.equal(await page.locator(".room-form .apart output").first().innerText(), "24 °C");
+  await field("temperature_sensors").selectOption("sensor.third");
+  await field("fallback_delay").press("ArrowRight");
+  await go(2);
+  for (let i = 0; i < 5; i++) await field("windows").selectOption("binary_sensor.w" + i);
+  assert.ok(await field("windows").isDisabled());
+  await page.locator('[data-group="action"] button').first().click();
+  await field("open_delay").press("End");
+  await go(3);
+  await page.locator("#e1-enabled").check();
+  assert.ok(await page.locator("#e1-save").isDisabled());
+  await page.locator("#e1-add").click();
+  assert.ok((await page.locator("#e1-plot path, #e1-plot line").count()) > 0);
+  await go(4);
+  await field("child_lock").selectOption("on");
+  await page.getByRole("button", { name: "Apply these rules to all thermostats" }).click();
+  await page.locator('[data-group="device"] button').last().click();
+  assert.equal(await field("child_lock").inputValue(), "on");
+  await field("calibration").selectOption("indicator");
+  await page.getByRole("button", { name: "Retries and notifications" }).click();
+  await field("delay").press("End");
+  await field("notify_success").check();
+  assert.equal(await page.locator('nav [data-dirty="true"]').count(), 5);
+  assert.equal(await page.evaluate(() => calls.length), 1);
+  await page.locator("#e1-save").click();
+  assert.equal(await page.locator("#e1-status").innerText(), "Changes saved");
+  assert.ok(await page.locator("#e1-save").isDisabled());
+  const message = await page.evaluate(() => calls[1]);
+  assert.equal(message.type, "aqara_e1/room/save");
+  assert.equal(message.version, "r1");
+  const s = message.settings;
+  assert.ok(s.sync_mode && s.sync_temperature);
+  assert.deepEqual(s.temperature_sensors, [sensors[1], sensors[0], "sensor.third"]);
+  assert.equal(s.fallback_delay, 6);
+  assert.equal(s.windows.length, 5);
+  assert.equal(s.action, "off");
+  assert.equal(s.open_delay, 5);
+  assert.deepEqual(message.schedule.week[0], [[480, 600, 21]]);
+  assert.ok(message.schedule.enabled);
+  assert.equal(s.protection.members.uid1.calibration, "indicator");
+  assert.equal(s.protection.members.uid0.calibration, "prompt");
+  assert.ok(s.protection.notify_success);
+  assert.equal(s.protection.delay, 120);
+  await go(3);
+  assert.equal(await page.locator("#e1-rows>div").count(), 1);
+});
+
+test("first setup requires devices, creates once, then edits the saved room", async (t) => {
+  const page = await open(t, { entry: "new", width: 390 });
+  const next = page.locator(".forward");
+  assert.ok(await next.isDisabled());
+  await page.locator('[name="thermostats"]').selectOption(ids[0]);
+  await next.click();
+  assert.ok(await next.isDisabled());
+  await page.locator('[name="temperature_sensors"]').selectOption(sensors[0]);
+  for (let i = 0; i < 3; i++) await next.click();
+  await page.getByRole("button", { name: "Create room" }).click();
+  assert.match(page.url(), /entry_id=room42/);
+  assert.ok(await page.locator(".jump").isVisible());
+  assert.deepEqual(await page.evaluate(() => calls[1].settings.protection.members), { uid0: policy });
+  await page.locator('[name="thermostats"]').selectOption(ids[1]);
+  await page.locator("#e1-save").click();
+  assert.equal(await page.evaluate(() => calls[2].entry_id), "room42");
+  assert.equal(await page.evaluate(() => calls[2].version), "r2");
+});
+
+test("direct link, dirty dialog, language switch and conflict keep the draft", async (t) => {
+  const page = await open(t, { step: 4, error: { code: "conflict" } });
+  await page.locator('[name="sensor"]').selectOption("internal");
+  await page.getByRole("button", { name: "Close settings" }).click();
+  await page.getByRole("button", { name: "Keep editing" }).click();
+  await page.evaluate(() => (editor.hass = { ...hass, language: "ru" }));
+  assert.equal(await page.locator('[name="sensor"]').inputValue(), "internal");
+  await page.locator("#e1-save").click();
+  assert.match(await page.locator("#e1-error").innerText(), /изменились/);
+  assert.ok(await page.locator("#e1-save").isDisabled());
+  await page.locator("#e1-back").click();
+  await page.getByRole("button", { name: "Выйти без сохранения" }).click();
+  assert.match(page.url(), /config\/integrations/);
+  assert.equal(await page.evaluate(() => calls.length), 2);
+});
+
+test("removal requires confirmation and drops only the removed device rules", async (t) => {
+  const page = await open(t, {
+    error: { code: "confirm_removal", entities: [ids[1]] },
+    override: { lost: [ids[1]] },
+  });
+  await page.getByRole("button", { name: "Remove · t3" }).click();
+  let asked = false;
+  page.once("dialog", async (d) => {
+    asked = d.message().includes(ids[1]);
+    await d.accept();
+  });
+  await page.locator("#e1-save").click();
+  assert.ok(asked);
+  assert.deepEqual(await page.evaluate(() => calls[2].confirm), [ids[1]]);
+  assert.deepEqual(await page.evaluate(() => calls[2].settings.protection.members), { uid0: policy });
+});
+
+test("new E1 requires native Schedule off and observes switch changes without losing edits", async (t) => {
+  const data = snapshot("room42");
+  data.candidates.thermostats[2].native = true;
+  const page = await open(t, { override: data });
+  await page.locator('[name="thermostats"]').selectOption("climate.t4");
+  await page.locator("nav button").nth(3).click();
+  await page.locator("#e1-add").click();
+  await page.locator("#e1-enabled").check();
+  assert.ok(await page.locator("#e1-save").isDisabled());
+  assert.match(await page.locator("#e1-warning").innerText(), /Turn off Schedule/);
+  await page.evaluate(() => {
+    hass.states["switch.t4"] = { state: "off" };
+    editor.hass = hass;
+  });
+  await page.locator("#e1-save").click();
+  assert.ok(await page.evaluate(() => calls[1].schedule.enabled));
+  assert.deepEqual(await page.evaluate(() => calls[1].settings.protection.members.uid2), policy);
+});
+
+test("reordering by keyboard and live sensor fallback preserve draft readings", async (t) => {
+  const page = await open(t, { step: 1 });
+  await page.locator('[data-group="temperature_mode"] button').last().click();
+  await page.getByRole("button", { name: "Move up · second" }).press("Enter");
+  const result = page.locator(".room-form .apart output").first();
+  assert.equal(await result.innerText(), "24 °C");
+  await page.evaluate(() => {
+    hass.states["sensor.second"].attributes.restored = true;
+    editor.hass = hass;
+  });
+  assert.equal(await result.innerText(), "20 °C");
+  await page.evaluate(() => {
+    hass.states["sensor.first"].state = "unavailable";
+    editor.hass = hass;
+  });
+  assert.equal(await result.innerText(), "Unknown");
+  await page.locator("#e1-save").click();
+  assert.deepEqual(await page.evaluate(() => calls[1].settings.temperature_sensors), [
+    sensors[1],
+    sensors[0],
+  ]);
+});
+
+test("a saved room that failed to load is only reloaded, never created twice", async (t) => {
+  const page = await open(t, { error: { code: "reload_failed", entry_id: "room42" }, entry: "new" });
+  await page.locator('[name="thermostats"]').selectOption(ids[0]);
+  await page.locator(".forward").click();
+  await page.locator('[name="temperature_sensors"]').selectOption(sensors[0]);
+  for (let i = 0; i < 3; i++) await page.locator(".forward").click();
+  await page.locator("#e1-save").click();
+  assert.match(await page.locator("#e1-error").innerText(), /Settings saved/);
+  assert.match(page.url(), /entry_id=room42/);
+  assert.ok(await page.locator("#e1-save").isHidden());
+  await page.locator("#e1-reload").click();
+  assert.deepEqual(await page.evaluate(() => calls[2]), { type: "aqara_e1/room/get", entry_id: "room42" });
+});
+
+test("a lost input is named and cancelling its removal sends no confirmation", async (t) => {
+  const missing = "sensor.retired";
+  const page = await open(t, {
+    error: { code: "confirm_removal", entities: [missing] },
+    override: { hidden: [missing] },
+  });
+  assert.match(await page.locator(".room-alert").innerText(), /sensor.retired/);
+  page.once("dialog", (d) => d.dismiss());
+  await page.locator("#e1-save").click();
+  assert.equal(await page.evaluate(() => calls.length), 2);
+  assert.ok(await page.locator("#e1-save").isEnabled());
+});

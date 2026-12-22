@@ -1,4 +1,4 @@
-"""Administrative single-room schedule editor for Home Assistant."""
+"""Administrative room and schedule editors for Home Assistant."""
 
 import asyncio
 from hashlib import sha256
@@ -17,6 +17,7 @@ from homeassistant.loader import async_get_integration
 from homeassistant.setup import async_when_setup
 from homeassistant.util.hass_dict import HassKey
 
+from . import room_api
 from .card_resource import async_register_card
 from .const import CONF_SCHEDULE, DOMAIN, PANEL_PATH
 from .schedule import empty_schedule, validate_schedule
@@ -25,6 +26,7 @@ _EDITOR_URL = f"/{DOMAIN}_static/editor.js"
 _SAVE_LOCKS: HassKey[WeakValueDictionary[str, asyncio.Lock]] = HassKey(
     f"{DOMAIN}.schedule_locks"
 )
+_ROOM_LOCK: HassKey[asyncio.Lock] = HassKey(f"{DOMAIN}.room_lock")
 
 
 async def async_setup_panel(hass: HomeAssistant) -> None:
@@ -32,8 +34,11 @@ async def async_setup_panel(hass: HomeAssistant) -> None:
     if _SAVE_LOCKS in hass.data:
         return
     hass.data[_SAVE_LOCKS] = WeakValueDictionary()
+    hass.data[_ROOM_LOCK] = asyncio.Lock()
     websocket_api.async_register_command(hass, _get)
     websocket_api.async_register_command(hass, _save)
+    websocket_api.async_register_command(hass, _get_room)
+    websocket_api.async_register_command(hass, _save_room)
     # Headless installations still run the schedule and can use the API.
     async_when_setup(hass, "frontend", _register_editor)
 
@@ -108,6 +113,56 @@ def _get(
     """Return settings for the requested E1 group only."""
     if entry := _loaded_entry(hass, connection, msg):
         connection.send_result(msg["id"], _payload(entry))
+
+
+@websocket_api.websocket_command(
+    {"type": f"{DOMAIN}/room/get", probatio.Required("entry_id"): str}
+)
+@websocket_api.require_admin
+@callback
+def _get_room(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
+) -> None:
+    """Return one complete draft, or a fresh draft for initial setup."""
+    entry = None
+    if msg["entry_id"] != "new" and not (entry := _loaded_entry(hass, connection, msg)):
+        return
+    connection.send_result(msg["id"], room_api.snapshot(hass, entry))
+
+
+@websocket_api.websocket_command(
+    {
+        "type": f"{DOMAIN}/room/save",
+        probatio.Required("entry_id"): str,
+        probatio.Required("version"): str,
+        probatio.Required("settings"): object,
+        probatio.Required("schedule"): object,
+        probatio.Optional("confirm"): [str],
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def _save_room(
+    hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict
+) -> None:
+    """Serialize claims across rooms and share the single-room schedule lock."""
+    locks = hass.data[_SAVE_LOCKS]
+    key = msg["entry_id"]
+    async with (
+        hass.data[_ROOM_LOCK],
+        locks.setdefault(key, asyncio.Lock()),
+    ):
+        entry = None
+        if key != "new" and not (entry := _loaded_entry(hass, connection, msg)):
+            return
+        try:
+            result = await room_api.save(hass, entry, msg)
+        except room_api.RoomError as exc:
+            reply = error_message(msg["id"], exc.code, str(exc))
+            reply["error"].update(exc.details)
+            connection.send_message(reply)
+            return
+        connection.send_result(msg["id"], result)
 
 
 @websocket_api.websocket_command(

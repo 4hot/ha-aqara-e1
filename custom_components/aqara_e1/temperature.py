@@ -111,6 +111,7 @@ class TemperatureFeed:
         self.hass = hass
         self.room = room
         self.identity = identity
+        self.policy = "auto"
         self.select = controls[CONF_SELECT]
         self.number = controls[CONF_NUMBER]
         self._requested: str | None = None
@@ -127,6 +128,8 @@ class TemperatureFeed:
     @property
     def fallback_at(self) -> datetime | None:
         """A continuous outage may start with lost readings or a broken input."""
+        if self.policy != "auto":
+            return None
         return self._input_deadline or self.room.fallback_at
 
     def reset(self) -> None:
@@ -183,6 +186,9 @@ class TemperatureFeed:
 
     async def _fallback(self, source: State, now: datetime) -> None:
         self._sent_at = None
+        if self.policy == "external":
+            # An explicitly pinned external source must not silently change.
+            return
         if self.fallback_at is None or now < self.fallback_at:
             return
         if source.state != "internal" or self._requested == "external":
@@ -196,19 +202,8 @@ class TemperatureFeed:
         self._retry_write_at = None
         await self._fallback(source, now)
 
-    async def async_update(self, now: datetime) -> None:
-        """A healthy room reading alone does not make this valve writable."""
-        source = self.hass.states.get(self.select)
-        if (
-            not self.identity.writable(self.select)
-            or not source
-            or source.state == STATE_UNAVAILABLE
-            or source.attributes.get("restored")
-        ):
-            self.reset()
-            self._input_failed(now, "selector_unavailable")
-            return
-
+    def usable_input(self) -> State | None:
+        """Share the exact input validation with per-head selector recovery."""
         # Z2M's write-only number often stays 'unknown' after a successful write.
         # Check it before requesting external, including when a source recovers.
         number = self.hass.states.get(self.number)
@@ -220,6 +215,28 @@ class TemperatureFeed:
             or number.attributes.get(ATTR_UNIT_OF_MEASUREMENT, CELSIUS)
             not in TemperatureConverter.VALID_UNITS
         ):
+            return None
+        return number
+
+    async def async_update(self, now: datetime) -> None:
+        """A healthy room reading alone does not make this valve writable."""
+        if self.policy in ("ignore", "internal"):
+            # A fixed internal selector is verified by the settings controller.
+            self.status = "ignored" if self.policy == "ignore" else "internal"
+            return
+        source = self.hass.states.get(self.select)
+        if (
+            not self.identity.writable(self.select)
+            or not source
+            or source.state == STATE_UNAVAILABLE
+            or source.attributes.get("restored")
+        ):
+            self.reset()
+            self._input_failed(now, "selector_unavailable")
+            return
+
+        number = self.usable_input()
+        if not number:
             self._retry_write_at = self._probe_at = None
             self._input_failed(now, "input_unavailable")
             await self._fallback(source, now)

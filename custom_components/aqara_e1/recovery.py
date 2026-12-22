@@ -1,0 +1,496 @@
+"""Recover per-device E1 settings from confirmed reports, never from their names."""
+
+import logging
+from collections.abc import Callable
+from datetime import datetime, timedelta
+
+from homeassistant.components import persistent_notification
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EVENT_CALL_SERVICE
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.storage import Store
+from homeassistant.helpers.translation import async_get_translations
+from homeassistant.util import dt as dt_util
+
+from .const import CONF_SCHEDULE, CONF_WINDOWS, DOMAIN
+from .discovery import mqtt_sibling
+from .guard import ValveGuard
+from .protection import member_policy, protection_options
+from .schedule import native_state
+from .temperature import TemperatureFeed
+
+_LOGGER = logging.getLogger(__name__)
+_SWITCHES = ("child_lock", "window_detection", "valve_detection", "schedule")
+
+
+@callback
+def _switch_command(data) -> bool:
+    return data.get("domain") == "switch"
+
+
+def recovery_store(hass: HomeAssistant, key: str) -> Store:
+    """Use the same stable, non-user-controlled member key as schedule storage."""
+    return Store(hass, 1, f"{DOMAIN}.recovery.{key}", atomic_writes=True)
+
+
+class ValveRecovery:
+    """One bounded repair cycle, serialized under this E1's existing command lock."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        key: str,
+        uid: str | None,
+        climate: str,
+        feed: TemperatureFeed,
+        online: Callable[[], bool],
+    ) -> None:
+        self.hass = hass
+        self.climate = climate
+        self.feed = feed
+        self._entry = entry
+        self._uid = uid
+        self._online = online
+        self._store = recovery_store(hass, key)
+        self._id = f"{DOMAIN}_recovery_{key}"
+        self._options = protection_options(entry.options)
+        self._enabled = self._options["enabled"]
+        self.policy = member_policy(entry.options, uid)
+        if self._enabled:
+            self.feed.policy = self.policy["sensor"]
+        self._delay = timedelta(seconds=self._options["delay"])
+        self._guard: ValveGuard | None = None
+        self._unsubscribe: Callable[[], None] | None = None
+        self._controls: dict[str, str] = {}
+        self._memory: dict[str, str] = {}
+        self._edits: dict[str, tuple[str, datetime]] = {}
+        self._requests: dict[str, tuple[str, datetime]] = {}
+        self._issued: set[str] = set()
+        self._due: datetime | None = None
+        self._attempts: dict[str, int] = {}
+        self._retry_at: dict[str, datetime] = {}
+        self._failed: set[str] = set()
+        self._incident = False
+        self._available = False
+        self._notice: str | None = None
+
+    @property
+    def enabled(self) -> bool:
+        return self._enabled
+
+    async def async_load(self) -> None:
+        """A renamed member keeps its own settings. A replacement inherits none."""
+        if not self._enabled:
+            return
+        data = await self._store.async_load()
+        if isinstance(data, dict) and self._uid and data.get("uid") == self._uid:
+            self._memory = {
+                k: data[k] for k in _SWITCHES if data.get(k) in ("on", "off")
+            }
+
+    def start(self, guard: ValveGuard, wake: Callable[[], None]) -> Callable[[], None]:
+        """Resolve optional MQTT siblings on startup and after discovery or renames."""
+        self._guard = guard
+        self._wake = wake
+        self._available = self._live()
+        self._bind()
+        cancel = self.hass.bus.async_listen(
+            er.EVENT_ENTITY_REGISTRY_UPDATED, self._registry_changed
+        )
+
+        cancel_request = self.hass.bus.async_listen(
+            EVENT_CALL_SERVICE,
+            self._requested,
+            event_filter=_switch_command,
+        )
+
+        @callback
+        def stop() -> None:
+            cancel()
+            cancel_request()
+            if self._unsubscribe:
+                self._unsubscribe()
+            if self._notice:
+                persistent_notification.async_dismiss(self.hass, self._id)
+
+        return stop
+
+    def _switch(self, field: str) -> str | None:
+        registry = self.feed.identity.registry
+        return mqtt_sibling(
+            registry, registry.async_get(self.climate), "switch", f"switch_{field}"
+        )
+
+    @callback
+    def _registry_changed(self, event) -> None:
+        if event.data["entity_id"].startswith("switch.") and self._bind():
+            self._wake()
+
+    def _bind(self) -> bool:
+        controls = {
+            field: entity_id
+            for field in _SWITCHES
+            if self._enabled
+            and self.policy[field] != "ignore"
+            and (entity_id := self._switch(field))
+        }
+        if controls == self._controls:
+            return False
+        if self._unsubscribe:
+            self._unsubscribe()
+            self._unsubscribe = None
+        for field, name in controls.items():
+            if (
+                field in self._memory
+                and name != self._controls.get(field)
+                and self._read(name) != self._memory[field]
+            ):
+                self.arm()
+        self._controls = controls
+        if controls:
+            self._unsubscribe = async_track_state_change_event(
+                self.hass, list(controls.values()), self._reported
+            )
+        return True
+
+    @callback
+    def _requested(self, event) -> None:
+        """A direct HA switch command is intent only. Still require MQTT confirmation."""
+        if (
+            (self._incident and not event.context.user_id)
+            or not self._enabled
+            or not self._live()
+            or self._guard.active
+        ):
+            return
+        names = event.data["service_data"].get("entity_id")
+        if isinstance(names, str):
+            names = [names]
+        if not isinstance(names, (list, tuple)):
+            return
+        for field, name in self._controls.items():
+            if (
+                name not in names
+                or self.policy[field] != "remember"
+                or (field in self._attempts and not event.context.user_id)
+            ):
+                continue
+            service = event.data["service"]
+            current = self._read(name)
+            target = {"turn_on": "on", "turn_off": "off"}.get(service)
+            if service == "toggle" and current in ("on", "off"):
+                target = "off" if current == "on" else "on"
+            self._requests.pop(field, None)
+            if target and target != current:
+                self._requests[field] = (
+                    target,
+                    dt_util.utcnow() + timedelta(seconds=30),
+                )
+
+    @callback
+    def _reported(self, event) -> None:
+        old = event.data.get("old_state")
+        new = event.data.get("new_state")
+        # Rediscovery may replay firmware defaults, even if the climate
+        # never reported unavailable. Keep the last known good memory.
+        if (
+            not old
+            or old.state not in ("on", "off")
+            or not new
+            or new.state not in ("on", "off")
+        ) and any(
+            self._controls.get(k) == event.data["entity_id"] for k in self._memory
+        ):
+            self.arm()
+        self._wake()
+
+    def _live(self) -> bool:
+        state = self.hass.states.get(self.climate)
+        return bool(
+            self._online()
+            and self.feed.identity.matches()
+            and state
+            and state.state in ("heat", "off")
+            and not state.attributes.get("restored")
+        )
+
+    def arm(self) -> None:
+        """Discard tentative edits as soon as a reset is detected."""
+        if self._enabled:
+            self._edits.clear()
+            self._requests.clear()
+            self._issued.clear()
+            self._due = dt_util.utcnow() + self._delay
+            self._attempts.clear()
+            self._retry_at.clear()
+            self._failed.clear()
+            self._incident = True
+
+    def availability_changed(self) -> None:
+        """Remember a short outage even if both events precede our next task."""
+        available = self._live()
+        if self._available != available:
+            self._available = available
+            self.arm()
+
+    @property
+    def deadline(self) -> datetime | None:
+        deadlines = [due for _, due in self._edits.values()]
+        deadlines.extend(self._retry_at.values())
+        if self._due:
+            deadlines.append(self._due)
+        return min(deadlines, default=None)
+
+    def diagnostics(self) -> dict[str, str]:
+        """Do not perform I/O or process diagnostic events when rendering sensors."""
+        if not self._live():
+            return {"status": "unavailable", "reason": "offline"}
+        if self._guard and self._guard.fault:
+            return {"status": "attention", "reason": self._guard.fault}
+        if self._failed or self._external_unavailable():
+            return {"status": "attention", "reason": "failed"}
+        if self._due or self._retry_at or (self._guard and self._guard.active):
+            return {"status": "recovering", "reason": "recovering"}
+        return {"status": "ok", "reason": "ok"}
+
+    def _external_unavailable(self) -> bool:
+        return self.feed.policy == "external" and (
+            self.feed.room.mean is None or self.feed.usable_input() is None
+        )
+
+    def _read(self, name: str) -> str | None:
+        state = self.hass.states.get(name)
+        if (
+            not state
+            or state.attributes.get("restored")
+            or state.attributes.get("assumed_state")
+            or state.state in ("unknown", "unavailable")
+        ):
+            return None
+        return state.state
+
+    def _owns_schedule(self) -> bool:
+        return bool(
+            self._enabled
+            and self.policy["schedule"] != "ignore"
+            and self._entry.options.get(CONF_SCHEDULE, {}).get("enabled")
+        )
+
+    def awaiting_native_off(self) -> bool:
+        """A temporary firmware reset must not discard the HA schedule baseline."""
+        # Unknown availability remains a normal interruption. It is not
+        # evidence of a firmware reset or a reason to clear the gap marker.
+        return self._owns_schedule() and native_state(self.hass, self.climate) is True
+
+    def _desired(self, field: str) -> str | None:
+        policy = self.policy[field]
+        if field == "schedule" and self._owns_schedule():
+            return "off"
+        if policy == "auto":
+            if field == "window_detection" and self._entry.options[CONF_WINDOWS]:
+                return "off"
+            return None
+        if policy == "remember":
+            return self._memory.get(field)
+        return policy if policy in ("on", "off") else None
+
+    async def _learn(self, now: datetime) -> None:
+        """Stage edits before committing them, since diagnostics may arrive last."""
+        edits = {}
+        changed = {}
+        for field, name in self._controls.items():
+            if self.policy[field] != "remember" or (
+                field == "schedule" and self._owns_schedule()
+            ):
+                continue
+            value = self._read(name)
+            if value not in ("on", "off") or self._switch(field) != name:
+                continue
+            if value == self._memory.get(field):
+                continue
+            request = self._requests.get(field)
+            confirmed = request and request[0] == value and now <= request[1]
+            if (self._incident or field in self._attempts) and not confirmed:
+                continue
+            if field in self._memory and not confirmed:
+                before, due = self._edits.get(field, (value, now + self._delay))
+                if before != value:
+                    due = now + self._delay
+                if due > now:
+                    edits[field] = (value, due)
+                    continue
+            self._requests.pop(field, None)
+            changed[field] = value
+        self._edits = edits
+        if changed:
+            snapshot = {**self._memory, **changed}
+            await self._store.async_save({"uid": self._uid, **snapshot})
+            self._memory = snapshot
+
+    def _pending(self) -> dict[str, tuple[str, str]]:
+        pending = {}
+        for field, name in self._controls.items():
+            target = self._desired(field)
+            if not target or self._switch(field) != name:
+                continue
+            if (
+                self.policy[field] == "remember"
+                and not (self._incident or field in self._attempts)
+                and not (field == "schedule" and self._owns_schedule())
+            ):
+                continue
+            if self._read(name) != target:
+                pending[field] = (name, target)
+        # The existing feed owns ordinary external selection, outage fallback
+        # and health probes. During repair, wait for a fresh selector report.
+        select = self.feed.select
+        if self.feed.policy == "internal" and self._read(select) != "internal":
+            pending["sensor"] = (select, "internal")
+        elif (
+            (
+                self.feed.policy == "external"
+                or (self._incident or "sensor" in self._attempts)
+                and self.feed.policy == "auto"
+            )
+            and self.feed.room.mean is not None
+            and self.feed.usable_input() is not None
+            and self._read(select) != "external"
+        ):
+            pending["sensor"] = (select, "external")
+        return pending
+
+    async def _send(self, pending: dict[str, tuple[str, str]]) -> None:
+        for field, (name, target) in pending.items():
+            if not self._live() or self._guard.blocked():
+                return
+            if self._pending().get(field) != (name, target):
+                continue
+            value = self._read(name)
+            if field == "sensor":
+                if value not in (
+                    "internal",
+                    "external",
+                ) or not self.feed.identity.writable(name):
+                    continue
+                # Forget an older, opposite request and allow the first reading
+                # immediately after a positive external acknowledgement.
+                self.feed.reset()
+                domain, service, data = "select", "select_option", {"option": target}
+            else:
+                if value not in ("on", "off"):
+                    continue
+                domain, service, data = "switch", f"turn_{target}", {}
+            self._issued.add(field)
+            try:
+                await self.hass.services.async_call(
+                    domain, service, data, target={"entity_id": name}, blocking=True
+                )
+            except (HomeAssistantError, TimeoutError) as err:
+                _LOGGER.warning(
+                    "E1 recovery of %s failed (%s)", field, type(err).__name__
+                )
+
+    async def _notify(self, reason: str | None) -> None:
+        if reason == "ok" and not self._options["notify_success"]:
+            reason = None
+        if reason and reason != "ok":
+            if not self._options["notify_error"]:
+                reason = None
+            elif reason in ("uncalibrated", "setup"):
+                policy = self.policy["calibration"]
+                if policy == "indicator":
+                    reason = None
+                elif policy == "prompt":
+                    reason = "prompt"
+        if reason == self._notice:
+            return
+        if not reason:
+            self._notice = None
+            persistent_notification.async_dismiss(self.hass, self._id)
+            return
+        texts = await async_get_translations(
+            self.hass, self.hass.config.language, "issues", [DOMAIN]
+        )
+        if not self._live():
+            return
+        self._notice = reason
+        key = f"component.{DOMAIN}.issues.recovery_{reason}"
+        title = texts.get(f"{key}.title", "Aqara E1")
+        body = texts.get(f"{key}.description", "{climate} · " + reason)
+        persistent_notification.async_create(
+            self.hass,
+            body.format(climate=self.climate),
+            title.format(climate=self.climate),
+            self._id,
+        )
+
+    async def async_update(self, now: datetime) -> bool:
+        """Return whether the ordinary temperature feed can run on this tick."""
+        if not self._enabled:
+            return True
+        self.availability_changed()
+        if not self._available:
+            # Fresh discovery may expose a verified selector and number before
+            # the climate gets its first report. Preserve normal feed startup.
+            return self.feed.policy == "auto" and self.hass.states.is_state(
+                self.climate, "unknown"
+            )
+        if self._guard.blocked():
+            if self._guard.fault:
+                await self._notify(self._guard.fault)
+            return False
+        if not self._incident or self._requests:
+            await self._learn(now)
+        if self._due and self._due > now:
+            return "sensor" not in self._pending()
+        if not self._live() or self._guard.blocked():
+            return False
+        pending = self._pending()
+        # Losing an entity after publishing is not an acknowledgement.
+        outstanding = set(pending) | self._issued.difference(self._controls, {"sensor"})
+        recovered = bool(self._issued or self._notice)
+        for field in self._attempts.keys() - outstanding:
+            self._attempts.pop(field)
+            self._retry_at.pop(field, None)
+            self._failed.discard(field)
+            self._issued.discard(field)
+
+        # Each setting gets its own bounded retry budget. A stalled lock
+        # must neither starve a later schedule reset nor restart its own retries.
+        ready = {}
+        for field in [*pending, *(outstanding - pending.keys())]:
+            count = self._attempts.setdefault(field, 0)
+            if field in self._failed:
+                continue
+            due = self._retry_at.setdefault(
+                field, now if self._incident else now + self._delay
+            )
+            if now < due:
+                continue
+            if count > self._options["retries"]:
+                self._failed.add(field)
+                self._retry_at.pop(field)
+                continue
+            self._attempts[field] = count + 1
+            self._retry_at[field] = now + timedelta(
+                seconds=self._options["retry_delay"]
+            )
+            if field in pending:
+                ready[field] = pending[field]
+
+        completed = self._incident
+        self._incident = False
+        self._due = None
+        if ready:
+            await self._send(ready)
+        if self._failed or self._external_unavailable():
+            await self._notify("failed")
+        elif not outstanding and recovered:
+            await self._notify("ok")
+        if not outstanding and completed and self._live() and not self._guard.blocked():
+            await self._learn(now)
+        return "sensor" not in pending

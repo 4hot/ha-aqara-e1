@@ -1098,3 +1098,73 @@ describe("Aqara E1 thermostat card", () => {
     ]);
   });
 });
+
+describe("Per-valve diagnostics and calibration", () => {
+  async function condition(page, health, reason, revision) {
+    await page.evaluate(({ calendar, t2, health, reason, revision }) => {
+      Object.assign(hass.states[calendar].attributes.members[t2], {
+        health, health_reason: reason, calibration_revision: revision,
+      });
+      hass.callWS = async (command) => calls.push(structuredClone(command));
+      card.hass = hass;
+    }, { calendar, t2, health, reason, revision });
+  }
+
+  for (const language of ["en", "ru", "uk"]) {
+    test("The wrench requires a mounted confirmation in " + language, async (t) => {
+      const page = await openCard(t, { language, width: 320 });
+      await condition(page, "attention", "uncalibrated", "test-revision");
+      assert.ok(await lit(page, "fault"));
+      await icon(page, "fault").click();
+      const dialog = page.locator("dialog.e1-health");
+      assert.ok(await dialog.isVisible());
+      assert.match(await dialog.innerText(), /climate.living_room/);
+      const start = dialog.locator("[data-run]");
+      assert.ok(await start.isDisabled());
+      assert.deepEqual(await calls(page), []);
+      await dialog.locator("input").check();
+      await start.click();
+      assert.ok(await start.isDisabled());
+      assert.deepEqual(await calls(page), [{
+        type: "aqara_e1/calibrate", entry_id: entryId, climate: t2,
+        revision: "test-revision", mounted: true,
+      }]);
+      await condition(page, "recovering", "recovering");
+      assert.ok(await dialog.isHidden());
+      assert.equal(await icon(page, "fault").evaluate(el => getComputedStyle(el).color), "rgb(255, 172, 71)");
+      await condition(page, "ok", "ok");
+      assert.equal(await icon(page, "fault").evaluate(el => getComputedStyle(el).color), "rgb(67, 214, 142)");
+      await condition(page, "unavailable", "offline");
+      assert.ok(await icon(page, "fault").evaluate(el => el.hasAttribute("data-unknown")));
+    });
+  }
+
+  test("A new incident cancels the old confirmation and an alarm never offers motor movement", async (t) => {
+    const page = await openCard(t);
+    await condition(page, "attention", "setup", "before");
+    await icon(page, "fault").click();
+    await page.locator(".e1-health input").check();
+    await condition(page, "attention", "setup", "after");
+    assert.ok(await page.locator(".e1-health").isHidden());
+    await condition(page, "attention", "valve_alarm");
+    await icon(page, "fault").click();
+    assert.equal(await page.locator(".e1-health input").count(), 0);
+    await page.getByText("Защита и восстановление", {exact:true}).click();
+    assert.equal(new URL(page.url()).search, "?entry_id=" + entryId + "&room=1&step=4");
+    assert.deepEqual(await calls(page), []);
+  });
+
+  test("Non-admins have no motor action, fixed policies cannot be toggled", async (t) => {
+    const page = await openCard(t, { admin:false });
+    await page.evaluate(({calendar,t2}) => {
+      hass.states[calendar].attributes.members[t2].child_lock_policy = "on";
+    }, {calendar,t2});
+    await condition(page, "attention", "uncalibrated", "revision");
+    assert.equal(await icon(page, "child_lock").getAttribute("aria-disabled"), "true");
+    await icon(page, "child_lock").evaluate(el => el.click());
+    await icon(page, "fault").click();
+    assert.ok(await page.locator(".e1-health").isVisible());
+    assert.equal(await page.locator(".e1-health input").count(), 0);
+    assert.deepEqual(await calls(page), []);
+  });
+});

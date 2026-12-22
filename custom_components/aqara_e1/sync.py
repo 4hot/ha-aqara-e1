@@ -126,6 +126,10 @@ class RoomSync:
             self._last_manual[name] = _setpoint(self.hass.states.get(name))
             yield guard.start(isolate)
 
+    def guard(self, member: str) -> ValveGuard:
+        """Share the same validated diagnostics with settings recovery."""
+        return self._guards[member]
+
     def isolated(self, member: str) -> bool:
         return self._guards[member].blocked()
 

@@ -1001,6 +1001,1012 @@ function periods(rows, manual) {
   return result;
 }
 
+// All room strings use the same language selection as the schedule.
+const ROOM_TEXT = {
+  en: {
+    missing_controls:
+      "Enable the climate, Sensor (select) and External temperature input (number) entities for each selected MQTT thermostat.",
+    invalid_temperature:
+      "Select at least one external temperature sensor. If a sensor changed, select it again.",
+    invalid_windows: "Select up to five available window sensors. If a sensor changed, select it again.",
+    duplicate: "Select each sensor and thermostat only once.",
+    whole_minutes: "Enter a whole number of minutes.",
+    already_configured:
+      "A selected thermostat already belongs to a room. Remove it from this selection or edit its existing room.",
+    replaced_thermostat:
+      "Another E1 now uses a saved entity ID. Remove the old thermostat from this list, save, then reopen the settings and select the replacement.",
+    reload_failed:
+      "Settings saved, but the room is unavailable. Reload the data instead of creating another room.",
+    room: "Room settings",
+    create: "Create room",
+    newRoom: "New room",
+    sections: "All sections",
+    titles: ["Thermostats", "Temperature", "Ventilation", "Heating schedule", "Protection and recovery"],
+    loading: "Loading room…",
+    saved: "Changes saved",
+    clean: "All saved",
+    back: "Back",
+    next: "Next",
+    close: "Close settings",
+    stay: "Keep editing",
+    leave: "Discard and exit",
+    saveClose: "Save and close",
+    saveQuestion: "Save changes?",
+    abort: "Stop setup?",
+    abortHint: "Your settings will be lost.",
+    add: ["Add thermostat", "Add temperature sensor", "Add window sensor"],
+    remove: "Remove",
+    primary: "Primary",
+    backup: "Backup",
+    up: "Move up",
+    down: "Move down",
+    drag: "Drag to reorder",
+    need: ["Choose at least one E1 thermostat.", "Choose at least one external temperature sensor."],
+    missing: "Missing device",
+    hidden:
+      "These inputs are missing or have changed identity. Saving may change the room temperature or resume heating.",
+    confirm_removal:
+      "Remove these devices from the room? Unreachable E1s will keep their last settings. Check them manually. Heating may resume if the last window sensor is removed.",
+    sync_temperature: "Sync target temperature",
+    syncHint: "A dial change on any E1 applies to the whole room.",
+    sync_mode: "Sync heating mode",
+    modeHint: "Includes power, Manual, Away and Auto.",
+    average: "Average",
+    priority: "Backup",
+    order: "Sensor priority",
+    sensors: "Temperature sensors",
+    first: "First available sensor",
+    mean: "Average reading",
+    fallback_delay: "Switch to internal sensor after",
+    fallbackHint:
+      "If all readings are lost, the delay starts. Automatic mode returns to the external sensor as soon as one reading is available.",
+    minute: "min",
+    second: "s",
+    windows: "Window sensors",
+    offAction: "Turn off",
+    away: "Away",
+    open: "Open",
+    closed: "Closed",
+    action: "When a window opens",
+    open_delay: "Window stays open for",
+    close_delay: "After all windows close",
+    ventilationHint: "After the delay, the previous heating mode and temperature are restored.",
+    noWindows: "Choose up to five window sensors to pause heating when a window opens.",
+    active: "On",
+    inactive: "Off",
+    enabled: "Restore settings",
+    restoreHint: "After a restart or battery change.",
+    disabledHint: "Valve faults and calibration status are still monitored.",
+    child_lock: "Child lock",
+    window_detection: "Window detection",
+    valve_detection: "Valve detection",
+    sensor: "Temperature sensor",
+    schedule: "Built-in schedule",
+    calibration: "Calibration",
+    auto: "Automatic",
+    remember: "Remember",
+    on: "Always on",
+    off: "Always off",
+    ignore: "Do not control",
+    external: "Always external",
+    internal: "Always internal",
+    indicator: "Indicator only",
+    notify: "Notify only",
+    prompt: "Ask before starting",
+    autoHint:
+      "Automatic mode disables built-in window detection when room sensors are selected and turns off the E1 schedule when the room schedule is enabled.",
+    calibrationHint: "Calibration only starts after confirmation.",
+    doubleWindow: "Built-in window detection can also trigger during ventilation.",
+    doubleSchedule: "Two schedules may change the temperature.",
+    noFallback: "A fixed external sensor cannot switch to internal if readings stop.",
+    noExternal: "This E1 will not use the room’s external sensor settings.",
+    copyRules: "Apply these rules to all thermostats",
+    copied: "Rules copied. Each E1 keeps its own remembered values.",
+    advanced: "Retries and notifications",
+    delay: "Wait after reconnection",
+    retries: "Attempts",
+    retry_delay: "Retry interval",
+    notify_error: "Notify on errors",
+    notify_success: "Notify on successful recovery",
+    invalid_settings: "Check your thermostat and sensor selections.",
+    invalid_protection: "Check the recovery rules for each E1.",
+    active_ventilation: "Wait for ventilation to finish before changing the room.",
+    active_schedule: "Turn off the room schedule and save before changing thermostats.",
+    native_schedule: "Turn off Schedule on each new E1 before enabling the room schedule.",
+  },
+  ru: {
+    missing_controls:
+      "Проверьте, что у каждого выбранного термостата в MQTT включены сущности climate, Sensor (select) и External temperature input (number).",
+    invalid_temperature:
+      "Выберите хотя бы один внешний датчик температуры. Если датчик изменился, выберите его заново.",
+    invalid_windows:
+      "Выберите не более пяти доступных датчиков открытия окон. Если датчик изменился, выберите его заново.",
+    duplicate: "Не выбирайте один и тот же датчик или термостат дважды.",
+    whole_minutes: "Введите целое число минут.",
+    already_configured:
+      "Один из термостатов уже входит в другую группу. Уберите его из списка или измените настройки этой группы.",
+    replaced_thermostat:
+      "Сохранённое имя сущности теперь принадлежит другому E1. Уберите прежнюю головку из списка, сохраните настройки, затем откройте их снова и выберите новую головку.",
+    reload_failed:
+      "Настройки сохранены, но комната недоступна. Обновите данные. Создавать комнату заново не нужно.",
+    room: "Настройки комнаты",
+    create: "Создать комнату",
+    newRoom: "Новая комната",
+    sections: "Все разделы",
+    titles: ["Термостаты", "Температура", "Проветривание", "График отопления", "Защита и восстановление"],
+    loading: "Загрузка комнаты…",
+    saved: "Изменения сохранены",
+    clean: "Всё сохранено",
+    back: "Назад",
+    next: "Далее",
+    close: "Закрыть настройки",
+    stay: "Остаться в настройках",
+    leave: "Выйти без сохранения",
+    saveClose: "Сохранить и закрыть",
+    saveQuestion: "Сохранить изменения?",
+    abort: "Прервать настройку?",
+    abortHint: "Заполненные шаги будут потеряны.",
+    add: ["Добавить термостат", "Добавить датчик температуры", "Добавить датчик окна"],
+    remove: "Удалить",
+    primary: "Основной",
+    backup: "Резервный",
+    up: "Поднять",
+    down: "Опустить",
+    drag: "Перетащите для сортировки",
+    need: ["Выберите хотя бы один термостат E1.", "Выберите хотя бы один внешний датчик температуры."],
+    missing: "Устройство потеряно",
+    hidden:
+      "Эти датчики недоступны или изменились. Сохранение может изменить расчёт температуры или возобновить отопление.",
+    confirm_removal:
+      "Удалить эти устройства из комнаты? Недоступные E1 сохранят последние настройки. Проверьте их вручную. После удаления последнего датчика окна отопление может возобновиться.",
+    sync_temperature: "Синхронизировать температуру",
+    syncHint: "Изменения на любом E1 действуют на все термостаты комнаты.",
+    sync_mode: "Синхронизировать режим",
+    modeHint: "Включение, выключение и выбор режима.",
+    average: "Средняя",
+    priority: "Резервная",
+    order: "Приоритет датчиков",
+    sensors: "Датчики температуры",
+    first: "По первому доступному датчику",
+    mean: "Средняя температура",
+    fallback_delay: "Переход на встроенный датчик",
+    fallbackHint:
+      "Отсчёт начнётся, если пропадут все показания. Как только ответит хотя бы один датчик, в автоматическом режиме термостат вернётся к нему.",
+    minute: "мин",
+    second: "с",
+    windows: "Датчики окон",
+    offAction: "Выключить",
+    away: "Не дома",
+    open: "Открыто",
+    closed: "Закрыто",
+    action: "При открытии окна",
+    open_delay: "Окно открыто",
+    close_delay: "После закрытия всех окон",
+    ventilationHint: "После задержки вернутся прежний режим и температура.",
+    noWindows: "Чтобы приостанавливать отопление при открытии окна, выберите до пяти датчиков.",
+    active: "Вкл.",
+    inactive: "Выкл.",
+    enabled: "Восстанавливать настройки",
+    restoreHint: "После перезапуска или замены батареек.",
+    disabledHint: "Интеграция продолжит отслеживать ошибки клапана и состояние калибровки.",
+    child_lock: "Защита от детей",
+    window_detection: "Обнаружение окна",
+    valve_detection: "Контроль клапана",
+    sensor: "Датчик температуры",
+    schedule: "Встроенное расписание",
+    calibration: "Калибровка",
+    auto: "Автоматически",
+    remember: "Запоминать",
+    on: "Всегда включено",
+    off: "Всегда выключено",
+    ignore: "Не управлять",
+    external: "Всегда внешний",
+    internal: "Всегда внутренний",
+    indicator: "Только индикация",
+    notify: "Только уведомить",
+    prompt: "Предложить запуск",
+    autoHint:
+      "В автоматическом режиме встроенное обнаружение окна отключается при выборе датчиков окон, а расписание E1 отключается при включении графика комнаты.",
+    calibrationHint: "Калибровка запускается только после подтверждения.",
+    doubleWindow: "Встроенное обнаружение окна может сработать одновременно с проветриванием.",
+    doubleSchedule: "Два расписания могут одновременно менять температуру.",
+    noFallback: "При потере связи с датчиками перехода на встроенный датчик не будет.",
+    noExternal: "Настройки внешней температуры комнаты для этой головки не действуют.",
+    copyRules: "Применить правила ко всем термостатам",
+    copied: "Правила скопированы. Запомненные значения у каждого E1 свои.",
+    advanced: "Повторные попытки и уведомления",
+    delay: "Пауза после подключения",
+    retries: "Число попыток",
+    retry_delay: "Интервал между попытками",
+    notify_error: "Сообщать об ошибках",
+    notify_success: "Сообщать об успешном восстановлении",
+    invalid_settings: "Проверьте выбор термостатов и датчиков.",
+    invalid_protection: "Проверьте правила восстановления для каждого E1.",
+    active_ventilation: "Дождитесь окончания проветривания перед изменением настроек.",
+    active_schedule: "Перед изменением термостатов отключите график комнаты и сохраните настройки.",
+    native_schedule: "Перед включением графика комнаты отключите Schedule на каждом новом E1.",
+  },
+  uk: {
+    missing_controls:
+      "Переконайтеся, що для кожного вибраного термостата в MQTT увімкнено сутності climate, Sensor (select) та External temperature input (number).",
+    invalid_temperature:
+      "Виберіть хоча б один зовнішній датчик температури. Якщо датчик змінився, виберіть його знову.",
+    invalid_windows:
+      "Виберіть до п’яти доступних датчиків відкриття вікон. Якщо датчик змінився, виберіть його знову.",
+    duplicate: "Вибирайте кожен датчик чи термостат лише один раз.",
+    whole_minutes: "Введіть цілу кількість хвилин.",
+    already_configured:
+      "Один із термостатів уже належить до іншої групи. Вилучіть його зі списку або змініть налаштування цієї групи.",
+    replaced_thermostat:
+      "Збережене ім’я сутності тепер належить іншому E1. Вилучіть попередній термостат зі списку, збережіть налаштування, потім відкрийте їх знову та виберіть новий пристрій.",
+    reload_failed:
+      "Налаштування збережено, але кімната недоступна. Оновіть дані. Створювати кімнату повторно не потрібно.",
+    room: "Налаштування кімнати",
+    create: "Створити кімнату",
+    newRoom: "Нова кімната",
+    sections: "Усі розділи",
+    titles: ["Термостати", "Температура", "Провітрювання", "Графік опалення", "Захист і відновлення"],
+    loading: "Завантаження кімнати…",
+    saved: "Зміни збережено",
+    clean: "Усе збережено",
+    back: "Назад",
+    next: "Далі",
+    close: "Закрити налаштування",
+    stay: "Залишитися в налаштуваннях",
+    leave: "Вийти без збереження",
+    saveClose: "Зберегти й закрити",
+    saveQuestion: "Зберегти зміни?",
+    abort: "Перервати налаштування?",
+    abortHint: "Заповнені кроки буде втрачено.",
+    add: ["Додати термостат", "Додати датчик температури", "Додати датчик вікна"],
+    remove: "Видалити",
+    primary: "Основний",
+    backup: "Резервний",
+    up: "Підняти",
+    down: "Опустити",
+    drag: "Перетягніть для сортування",
+    need: ["Виберіть хоча б один термостат E1.", "Виберіть хоча б один зовнішній датчик температури."],
+    missing: "Пристрій втрачено",
+    hidden:
+      "Ці датчики недоступні або змінилися. Збереження може змінити розрахунок температури або відновити опалення.",
+    confirm_removal:
+      "Вилучити ці пристрої з кімнати? Недоступні E1 збережуть останні налаштування. Перевірте їх вручну. Після вилучення останнього датчика вікна опалення може відновитися.",
+    sync_temperature: "Синхронізувати температуру",
+    syncHint: "Зміни на будь-якому E1 поширюються на всі термостати кімнати.",
+    sync_mode: "Синхронізувати режим",
+    modeHint: "Увімкнення, вимкнення та вибір режиму.",
+    average: "Середня",
+    priority: "Резервна",
+    order: "Пріоритет датчиків",
+    sensors: "Датчики температури",
+    first: "За першим доступним датчиком",
+    mean: "Середня температура",
+    fallback_delay: "Перехід на вбудований датчик",
+    fallbackHint:
+      "Відлік почнеться, якщо зникнуть усі показники. Щойно відповість хоча б один датчик, в автоматичному режимі термостат повернеться до нього.",
+    minute: "хв",
+    second: "с",
+    windows: "Датчики вікон",
+    offAction: "Вимкнути",
+    away: "Не вдома",
+    open: "Відчинено",
+    closed: "Зачинено",
+    action: "Коли вікно відчиняється",
+    open_delay: "Вікно відчинене",
+    close_delay: "Після зачинення всіх вікон",
+    ventilationHint: "Після затримки відновляться попередній режим і температура.",
+    noWindows: "Щоб призупиняти опалення під час провітрювання, виберіть до п’яти датчиків.",
+    active: "Увімк.",
+    inactive: "Вимк.",
+    enabled: "Відновлювати налаштування",
+    restoreHint: "Після перезапуску або заміни батарейок.",
+    disabledHint: "Інтеграція й далі відстежуватиме помилки клапана та стан калібрування.",
+    child_lock: "Захист від дітей",
+    window_detection: "Виявлення вікна",
+    valve_detection: "Контроль клапана",
+    sensor: "Датчик температури",
+    schedule: "Вбудований розклад",
+    calibration: "Калібрування",
+    auto: "Автоматично",
+    remember: "Запам’ятати",
+    on: "Завжди ввімкнено",
+    off: "Завжди вимкнено",
+    ignore: "Не керувати",
+    external: "Завжди зовнішній",
+    internal: "Завжди внутрішній",
+    indicator: "Лише індикація",
+    notify: "Лише сповістити",
+    prompt: "Запропонувати запуск",
+    autoHint:
+      "В автоматичному режимі вбудоване виявлення вікна вимикається після вибору датчиків вікон, а розклад E1 вимикається після ввімкнення графіка кімнати.",
+    calibrationHint: "Калібрування запускається лише після підтвердження.",
+    doubleWindow: "Вбудоване виявлення вікна може спрацювати одночасно з провітрюванням.",
+    doubleSchedule: "Два розклади можуть одночасно змінювати температуру.",
+    noFallback: "У разі втрати зв’язку з датчиками переходу на вбудований датчик не буде.",
+    noExternal: "Налаштування зовнішньої температури кімнати для цієї головки не діють.",
+    copyRules: "Застосувати правила до всіх термостатів",
+    copied: "Правила скопійовано. У кожного E1 власні збережені значення.",
+    advanced: "Повторні спроби та сповіщення",
+    delay: "Пауза після підключення",
+    retries: "Кількість спроб",
+    retry_delay: "Інтервал між спробами",
+    notify_error: "Повідомляти про помилки",
+    notify_success: "Повідомляти про успішне відновлення",
+    invalid_settings: "Перевірте вибір термостатів і датчиків.",
+    invalid_protection: "Перевірте правила відновлення для кожного E1.",
+    active_ventilation: "Дочекайтеся завершення провітрювання перед зміною налаштувань.",
+    active_schedule: "Перед зміною термостатів вимкніть графік кімнати та збережіть налаштування.",
+    native_schedule: "Перед увімкненням графіка кімнати вимкніть Schedule на кожному новому E1.",
+  },
+};
+
+const ROOM_STYLES = /* css */ `
+  .room-editor{max-width:970px;--pad:21px}
+  .room-editor article{padding:0;overflow:clip;container:room / inline-size}
+  .room-editor .brand{display:block}
+  .room-editor header{padding:16px var(--pad);border-bottom:1px solid var(--hair)}
+  .room-editor header>div{flex:1}
+  .room-editor h1{font-size:19px}
+  .room-editor h2{font-size:17px}
+  .room-editor #e1-status{margin-left:auto;font-size:12px;flex:none}
+  .room-editor [data-dirty=true]{color:var(--warm)}
+  .room-editor footer{position:sticky;bottom:0;background:var(--paper);padding:11px var(--pad);z-index:2;gap:6px}
+  .room-editor #e1-save,.room-editor #e1-reload{margin-left:auto}
+  .room-editor #e1-reload:not([hidden]) + #e1-save{margin-left:0}
+  .room-editor #e1-warning,.room-editor #e1-error{margin:12px var(--pad)}
+  .room-grid{display:grid;grid-template-columns:30% minmax(0,1fr)}
+  .room-grid nav{background:var(--mild);border-right:1px solid var(--hair);padding:14px 9px}
+  .room-grid nav button{justify-content:flex-start;gap:10px;width:100%;text-align:left;padding:13px 10px;min-height:67px;color:var(--ink);font-weight:500;line-height:1.3}
+  .room-grid nav span{overflow-wrap:anywhere;min-width:0}
+  .room-grid nav [aria-current=step]{background:var(--soft);color:var(--ha);font-weight:600}
+  .room-editor small{display:block;color:var(--hint);font-size:12px;font-weight:400;margin-top:4px}
+  .room-grid nav [aria-current=step] small{color:inherit}
+  .room-grid nav [data-dirty=true]:after{content:"";flex:none;width:7px;height:7px;background:var(--warm);border-radius:50%;margin-left:auto}
+  .room-pane{container-type:inline-size;min-width:0;padding:var(--pad);min-height:372px}
+  .room-form{display:grid;gap:13px}
+  .room-editor .toggle{font-size:14px;min-height:45px;color:inherit;width:100%;justify-content:space-between;white-space:normal}
+  .room-editor .toggle small{margin-top:3px}
+  .room-pane h2{margin-bottom:15px}
+  .room-editor #e1-toggle{margin:0;background:var(--mild);padding:10px 13px;border-radius:12px}
+  .room-editor :is(select:not(.clock select),input){min-width:0;max-width:100%}
+  .room-form select{display:block;background-color:var(--control);width:100%;font-size:14px;border:1px solid var(--hair);border-radius:10px;padding:10px}
+  .room-form input[type=range]{display:block;width:100%;height:28px;accent-color:var(--ha)}
+  .room-form output{color:var(--ha);font-weight:600}
+  .room-policies{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}
+  .room-policies label{font-size:13px}
+  .room-policies select{margin-top:5px}
+  .room-info{background:var(--soft);font-size:13px;color:var(--ha);padding:11px 13px;border-radius:10px}
+  .room-alert{color:var(--warm);background:color-mix(in srgb,var(--warm) 10%,var(--paper))}
+  .room-cols{display:flex;flex-wrap:wrap;background:var(--control);gap:4px;border-radius:13px;padding:4px}
+  .room-cols button{flex:1;min-width:96px;font-size:13px;gap:6px;padding:6px;min-height:38px;color:var(--hint);overflow-wrap:anywhere}
+  .room-cols button[aria-pressed=true]{color:var(--ha);background:var(--paper);font-weight:600;box-shadow:0 1px 3px var(--shadow)}
+  .room-item{border-radius:12px;background:var(--control);padding:9px 10px;margin-bottom:5px;min-height:53px;gap:6px}
+  .room-item button{padding:0;min-width:30px;min-height:38px}
+  .room-item .name{flex:1;min-width:0;overflow-wrap:anywhere}
+  .room-item output{white-space:nowrap;font-size:13px}
+  .room-item .ordinal{background:var(--soft);color:var(--ha);border-radius:50%;width:24px;flex:none;text-align:center;font-size:12px;line-height:24px}
+  .room-item .drag{touch-action:none;cursor:grab;color:var(--hint);padding:8px 0}
+  .room-item.target{outline:2px solid var(--ha)}
+  .room-editor .jump{display:none}
+  .room-editor .forward{background:var(--soft);border-radius:24px;padding:0 16px}
+  .room-editor .progress{display:flex;gap:6px;padding:16px var(--pad) 0}
+  .room-editor .progress span{height:4px;border-radius:6px;background:var(--hair);flex:1}
+  .room-editor .progress .done{background:var(--ha)}
+  .room-editor.wizard{max-width:680px}
+  .room-editor.wizard .room-grid{display:block}
+  .room-editor.wizard .forward{margin-left:auto}
+  .room-editor dialog{max-width:min(400px,95%);color:var(--ink);background:var(--paper);padding:22px;border-radius:17px;border:1px solid var(--hair)}
+  .room-editor dialog::backdrop{background:#0007}
+  .room-editor dialog button{width:100%;margin-top:5px}
+  .room-editor dialog .discard{color:var(--error)}
+  @container room (max-width:710px){
+    .room-grid{display:block}
+    .room-grid nav{display:none;border:0}
+    .room-grid.menu nav{display:block}
+    .room-grid.menu .room-pane{display:none}
+    .room-grid .jump{display:flex;padding-inline:0}
+    .room-editor header{flex-wrap:wrap;gap:7px}
+    .room-editor #e1-status{order:5;flex-basis:100%}
+    .room-editor #e1-status:empty{display:none}
+    .room-editor .forward span{display:none}
+  }
+  @container(max-width:500px){
+    .room-editor{--pad:13px}
+    .room-editor footer{gap:4px;padding:10px}
+    .room-editor footer button{font-size:13px;padding:0 10px}
+    .room-editor footer svg{display:none}
+    .room-editor h1{font-size:17px}
+    .room-pane{padding-top:10px}
+    .room-policies{grid-template-columns:minmax(0,1fr)}
+    .room-form select{font-size:16px}
+    .room-item{gap:4px;padding:7px}
+    .room-item .name{font-size:13px}
+    .room-item .actions{display:grid}
+    .room-item .actions button{min-height:31px}
+  }
+  @container(max-width:360px){
+    .room-item{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto auto}
+    .room-item .name{grid-column:3/4}
+    .room-item output{grid-column:3/4;grid-row:2}
+    .room-item :is(.actions,button,.drag,.ordinal){grid-row:1/3}
+    .room-item .actions{grid-column:4}
+    .room-item>button{grid-column:5}
+  }
+`;
+
+const RULES = {
+  child_lock: ["remember", "on", "off", "ignore"],
+  window_detection: ["auto", "remember", "on", "off", "ignore"],
+  valve_detection: ["remember", "on", "off", "ignore"],
+  sensor: ["auto", "internal", "external", "ignore"],
+  schedule: ["auto", "off", "remember", "ignore"],
+  calibration: ["prompt", "notify", "indicator"],
+};
+const ROOM_FIELDS = [
+  ["thermostats", "sync_temperature", "sync_mode"],
+  ["temperature_sensors", "temperature_mode", "fallback_delay"],
+  ["windows", "action", "open_delay", "close_delay"],
+  ["schedule"],
+  ["protection"],
+];
+const ROOM_ICONS = [
+  "M3 9H1m22 6h-2M6 5H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2Zm8 2a2 2 0 0 0-4 0v10a2 2 0 0 0 4 0V7Zm5-2h-1a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2Z",
+  "M14 13.5a4.5 4.5 0 1 1-5 0v-9a2.5 2.5 0 0 1 5 0v9ZM11.5 10v7m6-12H20m-2.5 4H19",
+  "M3 4h12v16H3ZM9 4v16M3 12h12m0-7 6-3v20l-6-3",
+  "M5 5h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2ZM7 3v4M17 3v4M3 10h18M8 14h2m4 0h2m-8 3h2",
+  "M12 2c2 2 6 3 8 3v7c0 4-4 8-8 10-4-2-8-6-8-10V5c2 0 6-1 8-3ZM8 12l3 3 5-6",
+];
+function node(tag, cls = "", text) {
+  const item = document.createElement(tag);
+  item.className = cls;
+  if (text !== undefined) item.textContent = text;
+  return item;
+}
+
+function roomReading(state) {
+  if (!state || state.attributes?.restored || !state.state.trim()) return null;
+  let v = Number(state.state);
+  switch (state.attributes?.unit_of_measurement) {
+    case "°C":
+      break;
+    case "°F":
+      v = ((v - 32) * 5) / 9;
+      break;
+    case "K":
+      v -= 273.15;
+      break;
+    default:
+      return null;
+  }
+  return v >= 0 && v <= 55 ? v : null;
+}
+
+// The room owns one draft alongside the existing schedule draft. Navigation never saves.
+class RoomSettings {
+  constructor(editor, step) {
+    this.p = editor;
+    this.step = step;
+    this.el = (id) => editor.el(id);
+    this.unit = 0;
+  }
+  get t() {
+    return this.p.roomText;
+  }
+  get wizard() {
+    return this.p.entry === "new";
+  }
+  get changed() {
+    if (!this.p.data || !this.settings) return [];
+    return ROOM_FIELDS.map((keys, i) =>
+      i === 3
+        ? this.p.scheduleDirty
+        : keys.some((k) => JSON.stringify(this.settings[k]) !== JSON.stringify(this.p.data.settings[k])),
+    );
+  }
+  get invalid() {
+    const s = this.settings;
+    if (!s) return -1;
+    if (!s.thermostats.length) return 0;
+    if (!s.temperature_sensors.length) return 1;
+    if (this.p.draft.enabled && !filled(this.p.draft.week)) return 3;
+    return -1;
+  }
+  get devices() {
+    const { candidates, members } = this.p.data;
+    return this.settings.thermostats.map((entity_id) => ({
+      entity_id,
+      ...candidates.thermostats.find((c) => c.entity_id === entity_id),
+      ...members.find((c) => c.entity_id === entity_id),
+    }));
+  }
+  accept(data) {
+    this.settings = structuredClone(data.settings);
+    this.unit = 0;
+    this.copied = false;
+    this.removed = new Map();
+    if (this.wizard && data.entry_id !== "new") this.useEntry(data.entry_id);
+  }
+  useEntry(id) {
+    this.p.entry = id;
+    this.step = 0;
+    const url = new URL(location.href);
+    url.searchParams.set("entry_id", id);
+    url.searchParams.delete("step");
+    history.replaceState(history.state, "", url);
+  }
+  mount() {
+    const p = this.p,
+      t = this.t;
+    const root = p.shadowRoot,
+      main = root.querySelector("main"),
+      article = root.querySelector("article");
+    root.append(node("style", "", ROOM_STYLES));
+    this.main = main;
+    main.className = "room-editor";
+    const header = article.querySelector("header");
+    const close = iconButton(t.close, "M6 6l12 12M6 18L18 6", () => this.close());
+    header.append(this.el("status"), close);
+    this.el("back").onclick = (e) => {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      this.close();
+    };
+    this.progress = node("div", "progress");
+    this.grid = node("div", "room-grid");
+    this.nav = node("nav");
+    this.nav.setAttribute("aria-label", t.sections);
+    this.pane = node("section", "room-pane");
+    this.jump = button(t.sections, t.sections, () => {
+      this.grid.classList.add("menu");
+      this.nav.children[this.step].focus();
+    });
+    this.jump.className = "jump";
+    this.heading = node("h2");
+    this.heading.tabIndex = -1;
+    this.heading.setAttribute("aria-live", "polite");
+    this.form = node("fieldset", "body room-form");
+    this.pane.append(this.jump, this.heading, this.form, this.el("toggle"), this.el("body"));
+    this.grid.append(this.nav, this.pane);
+    header.after(this.progress, this.grid);
+    t.titles.forEach((name, i) => {
+      const label = node("span", "", name);
+      label.append(node("small"));
+      const item = iconButton(name, ROOM_ICONS[i], () => this.go(i));
+      item.append(label);
+      this.nav.append(item);
+      this.progress.append(node("span"));
+    });
+    this.prev = button(t.back, t.back, () => this.go(this.step - 1));
+    this.next = button(t.next, t.next, () => this.go(this.step + 1));
+    this.next.className = "forward";
+    this.next.append(node("span"));
+    const footer = article.querySelector("footer");
+    footer.className = "flex";
+    footer.replaceChildren(this.prev, this.next, this.el("reload"), this.el("save"));
+    this.dialog = node("dialog");
+    article.append(this.dialog);
+  }
+  go(i) {
+    if (i < 0 || i > 4 || this.p.busy) return;
+    this.step = i;
+    this.grid.classList.remove("menu");
+    this.copied = false;
+    this.p.render();
+    this.p.scrollTop = 0;
+    this.heading.focus({ preventScroll: true });
+  }
+  close() {
+    const { p, t } = this;
+    if (p.busy) return;
+    if (!p.dirty && !(this.wizard && this.step)) return p.exit();
+    const dlg = this.dialog;
+    const choice = (label, cls, action) => {
+      const b = button(label, label, () => {
+        dlg.close();
+        action?.();
+      });
+      b.className = cls;
+      dlg.append(b);
+      return b;
+    };
+    const title = this.wizard ? t.abort : t.saveQuestion;
+    dlg.setAttribute("aria-label", title);
+    dlg.replaceChildren(
+      node("h2", "", title),
+      node("p", "sub", this.wizard ? t.abortHint : t.titles.filter((_, i) => this.changed[i]).join(", ")),
+    );
+    if (!this.wizard) choice(t.saveClose, "primary", () => p.save(true)).disabled = this.el("save").disabled;
+    const stay = choice(t.stay, this.wizard ? "primary" : "");
+    choice(t.leave, "discard", () => p.exit());
+    dlg.showModal();
+    stay.focus();
+  }
+  status() {
+    const { p, t, settings: s } = this;
+    const ready = !!(p.data && s);
+    const wizard = this.wizard;
+    this.grid.hidden = !ready;
+    this.main.classList.toggle("wizard", wizard);
+    this.nav.hidden = wizard;
+    this.progress.hidden = !ready || !wizard;
+    this.el("title").textContent = wizard ? t.newRoom : t.room;
+    this.prev.hidden = !ready;
+    this.prev.disabled = !!p.busy || !this.step;
+    this.next.hidden = !ready || this.step === 4;
+    this.next.querySelector("span").textContent = " · " + (t.titles[this.step + 1] || "");
+    this.next.disabled = !!p.busy || (wizard && this.invalid !== -1 && this.invalid <= this.step);
+    this.el("save").hidden = !ready || (wizard && this.step < 4);
+    this.el("save").textContent = wizard ? t.create : p.t.save;
+    const status = this.el("status");
+    if (p.busy === "loading") status.textContent = t.loading;
+    if (!ready) return;
+    this.form.disabled = !!p.busy;
+    const save = this.el("save");
+    save.disabled ||= this.invalid !== -1;
+    if (this.invalid === 0 || this.invalid === 1) {
+      if (!wizard || this.invalid <= this.step) {
+        this.el("warning").hidden = false;
+        this.el("warning").textContent = t.need[this.invalid];
+      }
+    }
+    const names = this.devices.map((m) => m.name || m.entity_id).join(" + ");
+    this.el("room").textContent = names || (wizard ? "Aqara E1" : p.data.title);
+    const changed = this.changed;
+    status.dataset.dirty = String(p.dirty);
+    if (!p.busy) status.textContent = p.feedback ? t.saved : p.dirty ? p.t.dirty : wizard ? "" : t.clean;
+    const summaries = [
+      names,
+      t[s.temperature_mode] + " · " + s.temperature_sensors.length,
+      s.windows.length ? s.windows.length + " · " + s.open_delay + " " + t.minute : t.inactive,
+      p.draft.enabled ? t.active : t.inactive,
+      s.protection.enabled ? t.active : t.inactive,
+    ];
+    Array.from(this.nav.children).forEach((item, i) => {
+      item.setAttribute("aria-current", i === this.step ? "step" : "false");
+      item.dataset.dirty = String(changed[i]);
+      item.disabled = !!p.busy;
+      item.querySelector("small").textContent = summaries[i];
+      this.progress.children[i].classList.toggle("done", i <= this.step);
+    });
+  }
+  render() {
+    if (!this.settings || !this.p.data) return;
+    this.jump.hidden = this.wizard;
+    this.jump.textContent = this.t.sections + "  ▾";
+    this.heading.textContent = this.t.titles[this.step] + " · " + (this.step + 1) + "/5";
+    this.form.hidden = this.step === 3;
+    this.el("body").hidden = this.el("toggle").hidden = this.step !== 3;
+    this.form.replaceChildren();
+    if (this.step === 0) this.thermostats();
+    if (this.step === 1) this.temperature();
+    if (this.step === 2) this.windows();
+    if (this.step === 4) this.protection();
+    if (this.p.data.hidden?.length && this.step !== 3)
+      this.note(this.t.hidden + " " + this.p.data.hidden.join(", "), true);
+    this.live();
+  }
+  edit(focus) {
+    this.p.feedback = null;
+    this.copied = false;
+    if (!["conflict", "not_found", "unauthorized"].includes(this.p.error)) this.p.error = null;
+    this.render();
+    this.p.status();
+    if (focus) this.form.querySelector(focus)?.focus({ preventScroll: true });
+  }
+  note(text, warn = false) {
+    this.form.append(node("div", "room-info" + (warn ? " room-alert" : ""), text));
+  }
+  toggle(obj, key, hint) {
+    const label = node("label", "toggle"),
+      name = node("span", "", this.t[key]);
+    if (hint) name.append(node("small", "", hint));
+    const input = node("input");
+    input.type = "checkbox";
+    input.name = key;
+    input.setAttribute("role", "switch");
+    input.checked = obj[key];
+    input.onchange = () => {
+      obj[key] = input.checked;
+      this.edit('[name="' + key + '"]');
+    };
+    label.append(name, input);
+    this.form.append(label);
+  }
+  slider(obj, key, min, max, unit = this.t.minute) {
+    const label = node("label"),
+      head = node("span", "flex apart", this.t[key]),
+      out = node("output");
+    const input = node("input");
+    Object.assign(input, { type: "range", name: key, min, max, value: obj[key] });
+    input.setAttribute("aria-label", this.t[key]);
+    const update = () => {
+      out.textContent = input.value + " " + unit;
+      input.setAttribute("aria-valuetext", out.textContent);
+    };
+    update();
+    input.oninput = () => {
+      obj[key] = Number(input.value);
+      update();
+      this.p.feedback = null;
+      this.p.status();
+    };
+    head.append(out);
+    label.append(head, input);
+    this.form.append(label);
+  }
+  tabs(key, choices, value, select) {
+    const tabs = node("div", "room-cols");
+    choices.forEach(([v, label], i) => {
+      const item = button(label, label, () => {
+        select(v);
+        this.edit('[data-group="' + key + '"] button:nth-child(' + (i + 1) + ")");
+      });
+      item.setAttribute("aria-pressed", String(v === value));
+      tabs.append(item);
+    });
+    tabs.dataset.group = key;
+    this.form.append(tabs);
+  }
+
+  // Capture the pointer on the handle so scrolling and taps elsewhere still work.
+  sortable(row, rows, i, move, label) {
+    const t = this.t;
+    const handle = node("span", "drag");
+    handle.title = t.drag;
+    handle.innerHTML = icon("M4 6h16M4 12h16M4 18h16");
+    handle.onpointerdown = (e) => {
+      if (!e.isPrimary || e.button !== 0) return;
+      handle.setPointerCapture(e.pointerId);
+      const items = Array.from(rows.children);
+      let target = i;
+      handle.onpointermove = (event) => {
+        items[target].classList.remove("target");
+        target = items.findIndex((el) => event.clientY < el.getBoundingClientRect().bottom);
+        if (target < 0) target = items.length - 1;
+        items[target].classList.add("target");
+      };
+      handle.onlostpointercapture = () => items[target].classList.remove("target");
+      handle.onpointerup = () => {
+        if (target !== i) move(target);
+      };
+    };
+    row.prepend(handle);
+    const controls = node("div", "actions");
+    const up = iconButton(t.up + " · " + label, "M6 15l6-6 6 6", () => move(i - 1));
+    const down = iconButton(t.down + " · " + label, "M6 9l6 6 6-6", () => move(i + 1));
+    up.disabled = i === 0;
+    down.disabled = i === this.settings.temperature_sensors.length - 1;
+    controls.append(up, down);
+    row.append(controls);
+  }
+  picker(index) {
+    const { p, t, settings: s } = this;
+    const key = ROOM_FIELDS[index][0],
+      ids = s[key],
+      options = p.data.candidates[key];
+    const box = node("div"),
+      rows = node("div");
+    box.append(rows);
+    const focus = 'select[name="' + key + '"]';
+    ids.forEach((id, i) => {
+      const item = options.find((v) => v.entity_id === id);
+      const name = item?.name || id;
+      const row = node("div", "room-item flex");
+      const desc = node("div", "name", name);
+      const detail = [];
+      if (index === 0 && i === 0) detail.push(t.primary);
+      if (index === 0 && p.data.lost?.includes(id)) detail.push(t.missing);
+      if (index === 1 && s.temperature_mode === "priority") {
+        row.append(node("span", "ordinal", String(i + 1)));
+        detail.push(i ? t.backup : t.primary);
+      }
+      if (name !== id) detail.push(id);
+      if (detail.length) desc.append(node("small", "", detail.join(" · ")));
+      row.append(desc);
+      if (index !== 0) {
+        const value = node("output");
+        value.dataset.reading = id;
+        row.append(value);
+      }
+      if (index === 1 && ids.length > 1) {
+        this.sortable(
+          row,
+          rows,
+          i,
+          (target) => {
+            ids.splice(i, 1);
+            ids.splice(target, 0, id);
+            this.edit(".room-item:nth-child(" + (target + 1) + ") .actions button:not(:disabled)");
+          },
+          name,
+        );
+      }
+      if (index !== 0 || i > 0 || this.wizard) {
+        const remove = iconButton(t.remove + " · " + name, "M6 6l12 12M6 18L18 6", () => {
+          ids.splice(i, 1);
+          if (index === 0) {
+            const uid = item.unique_id;
+            this.removed.set(uid, s.protection.members[uid]);
+            delete s.protection.members[uid];
+            this.unit = 0;
+            p.member = 0;
+          }
+          this.edit(focus);
+        });
+        row.append(remove);
+      }
+      rows.append(row);
+    });
+    const picker = node("select");
+    picker.name = key;
+    picker.setAttribute("aria-label", t.add[index]);
+    picker.append(new Option("+ " + t.add[index], ""));
+    for (const item of options) {
+      if (ids.includes(item.entity_id) || p.data.lost?.includes(item.entity_id)) continue;
+      picker.append(
+        new Option(
+          item.name && item.name !== item.entity_id ? item.name + " · " + item.entity_id : item.entity_id,
+          item.entity_id,
+        ),
+      );
+    }
+    picker.disabled = picker.length <= 1 || (index === 2 && ids.length >= 5);
+    picker.onchange = () => {
+      if (!picker.value || picker.disabled) return;
+      ids.push(picker.value);
+      if (index === 0) {
+        const uid = options.find((v) => v.entity_id === picker.value).unique_id;
+        const rules =
+          this.removed.get(uid) ?? Object.fromEntries(Object.entries(RULES).map(([k, opts]) => [k, opts[0]]));
+        // A unique ID is device data, never an object property accessor.
+        s.protection.members = { ...s.protection.members, [uid]: rules };
+      }
+      this.edit(focus);
+    };
+    box.append(picker);
+    this.form.append(box);
+  }
+  thermostats() {
+    this.picker(0);
+    if (this.settings.thermostats.length > 1) {
+      this.toggle(this.settings, "sync_temperature", this.t.syncHint);
+      this.toggle(this.settings, "sync_mode", this.t.modeHint);
+    }
+  }
+  temperature() {
+    const { settings: s, t } = this;
+    this.tabs(
+      "temperature_mode",
+      [
+        ["average", t.average],
+        ["priority", t.priority],
+      ],
+      s.temperature_mode,
+      (v) => (s.temperature_mode = v),
+    );
+    const priority = s.temperature_mode === "priority";
+    this.form.append(node("strong", "", priority ? t.order : t.sensors));
+    this.picker(1);
+    const summary = node("div", "flex apart", priority ? t.first : t.mean);
+    this.measure = node("output");
+    summary.append(this.measure);
+    this.form.append(summary);
+    this.slider(s, "fallback_delay", 1, 60);
+    this.form.append(node("div", "sub", t.fallbackHint));
+  }
+  windows() {
+    const { settings: s, t } = this;
+    this.form.append(node("strong", "", t.windows + " · " + s.windows.length + "/5"));
+    this.picker(2);
+    if (!s.windows.length) return this.note(t.noWindows);
+    this.form.append(node("strong", "", t.action));
+    this.tabs(
+      "action",
+      [
+        ["off", t.offAction],
+        ["away", t.away],
+      ],
+      s.action,
+      (v) => (s.action = v),
+    );
+    this.slider(s, "open_delay", 3, 5);
+    this.slider(s, "close_delay", 1, 60);
+    this.note(t.ventilationHint);
+  }
+  live() {
+    if (!this.settings || ![1, 2].includes(this.step)) return;
+    const readings = [];
+    for (const out of this.form.querySelectorAll("[data-reading]")) {
+      const state = this.p._hass.states?.[out.dataset.reading];
+      if (this.step === 1) {
+        const v = roomReading(state);
+        if (v !== null) readings.push(v);
+        out.textContent = this.p.temperature(v);
+      } else {
+        out.textContent = state?.state === "on" ? this.t.open : state?.state === "off" ? this.t.closed : "—";
+      }
+    }
+    if (this.step === 1 && this.measure) {
+      const v =
+        this.settings.temperature_mode === "priority"
+          ? readings[0]
+          : readings.reduce((a, b) => a + b, 0) / readings.length;
+      this.measure.textContent = this.p.temperature(Math.round(v * 10) / 10);
+    }
+  }
+  protection() {
+    const { settings: s, t, p } = this;
+    const policy = s.protection;
+    this.toggle(policy, "enabled", t.restoreHint);
+    if (!policy.enabled) return this.note(t.disabledHint);
+    const devices = this.devices;
+    if (!devices.length) return this.note(t.need[0], true);
+    if (devices.length > 1)
+      this.tabs(
+        "device",
+        devices.map((m, i) => [
+          i,
+          m.name && devices.some((peer) => peer !== m && peer.name === m.name)
+            ? m.name + " · " + m.entity_id
+            : m.name || m.entity_id,
+        ]),
+        this.unit,
+        (v) => (this.unit = v),
+      );
+    const device = devices[this.unit],
+      rules = policy.members[device.unique_id];
+    const fields = node("div", "room-policies");
+    for (const [key, values] of Object.entries(RULES)) {
+      const label = node("label", "", t[key]),
+        select = node("select");
+      select.name = key;
+      for (const value of values) select.append(new Option(t[value], value));
+      select.value = rules[key];
+      select.onchange = () => {
+        rules[key] = select.value;
+        this.edit('[name="' + key + '"]');
+      };
+      label.append(select);
+      fields.append(label);
+    }
+    this.form.append(fields);
+    if (s.windows.length && rules.window_detection === "on") this.note(t.doubleWindow, true);
+    if (rules.sensor === "external") this.note(t.noFallback, true);
+    if (["internal", "ignore"].includes(rules.sensor)) this.note(t.noExternal, true);
+    if (p.draft.enabled && ["remember", "ignore"].includes(rules.schedule)) this.note(t.doubleSchedule, true);
+    this.form.append(node("div", "sub", t.autoHint + " " + t.calibrationHint));
+    if (devices.length > 1) {
+      const copy = button(t.copyRules, t.copyRules, () => {
+        for (const m of devices) policy.members[m.unique_id] = structuredClone(rules);
+        this.copied = true;
+        this.render();
+        p.feedback = null;
+        p.status();
+      });
+      this.form.append(copy);
+      if (this.copied) {
+        const notice = node("small", "", t.copied);
+        notice.setAttribute("role", "status");
+        this.form.append(notice);
+      }
+    }
+    const advanced = button(t.advanced, (this.advanced ? "▴ " : "▾ ") + t.advanced, () => {
+      this.advanced = !this.advanced;
+      this.render();
+      this.form.querySelector("[aria-expanded]").focus({ preventScroll: true });
+    });
+    advanced.setAttribute("aria-expanded", String(!!this.advanced));
+    this.form.append(advanced);
+    if (this.advanced) {
+      this.slider(policy, "delay", 15, 120, t.second);
+      this.slider(policy, "retries", 1, 5, "");
+      this.slider(policy, "retry_delay", 5, 60, t.second);
+      this.toggle(policy, "notify_error");
+      this.toggle(policy, "notify_success");
+    }
+  }
+}
+
 class ScheduleEditor extends HTMLElement {
   constructor() {
     super();
@@ -1020,6 +2026,9 @@ class ScheduleEditor extends HTMLElement {
   }
 
   get dirty() {
+    return this.scheduleDirty || this.room?.changed.some(Boolean);
+  }
+  get scheduleDirty() {
     return this.data && JSON.stringify(this.data.schedule) !== JSON.stringify(this.draft);
   }
 
@@ -1056,11 +2065,15 @@ class ScheduleEditor extends HTMLElement {
     const t = Object.hasOwn(MESSAGES, lang) ? MESSAGES[lang] : MESSAGES.en;
     if (this.t !== t) {
       this.t = t;
+      this.roomText = Object.hasOwn(ROOM_TEXT, lang) ? ROOM_TEXT[lang] : ROOM_TEXT.en;
       this.decimal = new Intl.NumberFormat(t === MESSAGES.en ? "en" : lang);
       this.mount();
     }
     this.updateRoute();
-    if (this.data && !this.busy) this.updateSwitches();
+    if (this.data && !this.busy) {
+      this.updateSwitches();
+      this.room?.live();
+    }
   }
 
   // The WS response is authoritative at load/save time. Process subsequent
@@ -1068,7 +2081,17 @@ class ScheduleEditor extends HTMLElement {
   updateSwitches(reset = false) {
     if (reset) this.switchStates = new Map();
     let changed = false;
-    for (const member of this.data.members) {
+    // Include possible additions. A new E1 must already have Schedule off,
+    // and the user may change that switch while the room draft is open.
+    const watched = this.room
+      ? [
+          ...this.data.members,
+          ...this.data.candidates.thermostats.filter(
+            (m) => !this.data.settings.thermostats.includes(m.entity_id),
+          ),
+        ]
+      : this.data.members;
+    for (const member of watched) {
       const id = member.native_entity_id;
       if (!id) continue;
       const state = this._hass.states?.[id];
@@ -1097,16 +2120,29 @@ class ScheduleEditor extends HTMLElement {
     if (!this._hass || !this.isConnected) return;
     const params = new URLSearchParams(location.search || this._route?.path?.split("?")[1]);
     const entry = params.get("entry_id");
-    if (this.entry === entry) return;
+    const isRoom = params.get("room") === "1";
+    if (this.entry === entry && !!this.room === isRoom) return;
+    const remount = !!this.room || isRoom;
     this.entry = entry;
+    const step = Number(params.get("step"));
+    this.room = isRoom
+      ? new RoomSettings(this, entry !== "new" && Number.isInteger(step) && step >= 0 && step < 5 ? step : 0)
+      : null;
     this.data = null;
     this.draft = null;
     this.feedback = null;
     this.member = 0;
+    if (remount) this.mount();
     this.resize.observe(this.el("plot"));
     this.load();
   }
 
+  exit() {
+    const path = this.el("back").pathname;
+    this.data = this.draft = null;
+    history.pushState(null, "", path);
+    window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
+  }
   mount() {
     this.resize.disconnect();
     this.shadowRoot.innerHTML = layout(this.t);
@@ -1116,9 +2152,19 @@ class ScheduleEditor extends HTMLElement {
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       e.preventDefault();
       if (this.dirty && !window.confirm(this.t.discard)) return;
-      history.pushState(null, "", this.el("back").pathname);
-      window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
+      this.exit();
     };
+    if (this.room) this.room.mount();
+    else {
+      this.roomButton = button(this.roomText.room, this.roomText.room, () => {
+        if (this.dirty || this.busy) return;
+        const url = new URL(location.href);
+        url.searchParams.set("room", "1");
+        history.pushState(null, "", url);
+        window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
+      });
+      this.el("navigation").append(this.roomButton);
+    }
     this.el("save").onclick = () => this.save();
     this.el("reload").onclick = () => {
       if (!this.dirty || window.confirm(this.t.discard)) this.load();
@@ -1180,11 +2226,15 @@ class ScheduleEditor extends HTMLElement {
     this.busy = "loading";
     this.render();
     try {
-      const data = await this._hass.callWS({ type: "aqara_e1/schedule/get", entry_id: this.entry });
+      const data = await this._hass.callWS({
+        type: this.room ? "aqara_e1/room/get" : "aqara_e1/schedule/get",
+        entry_id: this.entry,
+      });
       if (id !== this.request) return;
       this.data = data;
       this.updateSwitches(true);
       this.draft = structuredClone(data.schedule);
+      this.room?.accept(data);
       const first = this.draft.week.findIndex((rows) => rows.length);
       this.day = Math.max(0, first);
       this.minute = this.rows.length ? midpoint(this.rows[0]) : 720;
@@ -1199,7 +2249,7 @@ class ScheduleEditor extends HTMLElement {
     }
   }
 
-  async save() {
+  async save(close = false, confirm) {
     if (this.busy || this.el("save").disabled) return;
     const id = ++this.request;
     this.busy = "saving";
@@ -1208,7 +2258,9 @@ class ScheduleEditor extends HTMLElement {
     this.status();
     try {
       const data = await this._hass.callWS({
-        type: "aqara_e1/schedule/save",
+        type: this.room ? "aqara_e1/room/save" : "aqara_e1/schedule/save",
+        ...(this.room ? { settings: structuredClone(this.room.settings) } : {}),
+        ...(confirm ? { confirm } : {}),
         entry_id: this.entry,
         version: this.data.version,
         schedule: structuredClone(this.draft),
@@ -1217,8 +2269,25 @@ class ScheduleEditor extends HTMLElement {
       this.data = data;
       this.updateSwitches(true);
       this.draft = structuredClone(data.schedule);
-      this.feedback = data.can_enable ? "saved" : null;
+      this.room?.accept(data);
+      this.member = 0;
+      this.feedback = this.room || data.can_enable ? "saved" : null;
+      if (close) this.exit();
     } catch (e) {
+      if (id !== this.request) return;
+      if (this.room && e?.code === "confirm_removal" && !confirm && Array.isArray(e.entities)) {
+        if (window.confirm(this.roomText.confirm_removal + "\n\n" + e.entities.join("\n"))) {
+          this.busy = null;
+          this.status();
+          return this.save(close, e.entities);
+        }
+        return;
+      }
+      if (this.room && e?.code === "reload_failed" && typeof e.entry_id === "string") {
+        this.room.useEntry(e.entry_id);
+        this.data = this.draft = null;
+        this.room.settings = null;
+      }
       this.errorFrom(id, e);
     } finally {
       if (id === this.request) {
@@ -1240,7 +2309,9 @@ class ScheduleEditor extends HTMLElement {
       "unavailable",
       "unauthorized",
     ];
-    this.error = known.includes(e?.code) ? e.code : "failure";
+    const roomError =
+      this.room && Object.hasOwn(this.roomText, e?.code) && typeof this.roomText[e.code] === "string";
+    this.error = roomError || known.includes(e?.code) ? e.code : "failure";
     if (this.busy !== "saving" || !["native_active", "unavailable", "conflict"].includes(this.error)) return;
     // Only show outcomes for this room, using the names already loaded from HA.
     const results = [];
@@ -1257,7 +2328,7 @@ class ScheduleEditor extends HTMLElement {
     const alert = this.el("error");
     alert.hidden = !this.error;
     if (!this.outcomes) {
-      alert.textContent = this.error ? this.t[this.error] : "";
+      alert.textContent = this.error ? (this.t[this.error] ?? this.roomText[this.error]) : "";
       return;
     }
     const heading = document.createElement("strong");
@@ -1281,8 +2352,17 @@ class ScheduleEditor extends HTMLElement {
     const t = this.t;
     const enabled = this.draft?.enabled;
     const missing = enabled && !filled(this.draft.week);
-    const unavailable = this.data && !this.data.can_enable;
-    const native = this.data?.members.filter((m) => m.native === true) ?? [];
+    const members = this.data ? (this.room ? this.room.devices : this.data.members) : [];
+    const fresh =
+      this.room &&
+      enabled &&
+      members.some((m) => !this.data.settings.thermostats.includes(m.entity_id) && m.native !== false);
+    const unavailable =
+      this.data &&
+      (this.room
+        ? enabled && (!this.data.mqtt_connected || members.some((m) => m.native === null) || fresh)
+        : !this.data.can_enable);
+    const native = members.filter((m) => m.native === true);
     const conflict = ["conflict", "not_found", "unauthorized"].includes(this.error);
     const message = this.busy || this.feedback || (this.dirty ? "dirty" : "");
     this.el("body").disabled = !!this.busy;
@@ -1293,17 +2373,18 @@ class ScheduleEditor extends HTMLElement {
       conflict ||
       missing ||
       (enabled && unavailable) ||
-      (!this.dirty && !(enabled && native.length))
+      (!this.dirty && !(enabled && native.length) && !this.data?.hidden?.length)
     );
     this.el("reload").disabled = !!this.busy;
     this.el("reload").hidden = !this.error && !unavailable;
     const notice = this.el("warning");
     const notes = [];
     if (unavailable && !this.busy) {
-      if (this.data.mqtt_connected === false) {
+      if (fresh) notes.push(this.roomText.native_schedule);
+      else if (this.data.mqtt_connected === false) {
         notes.push(t.offline);
       } else {
-        for (const m of this.data.members) {
+        for (const m of members) {
           if (m.native !== null) continue;
           const label = m.name || m.entity_id;
           const id = m.native_entity_id;
@@ -1320,6 +2401,11 @@ class ScheduleEditor extends HTMLElement {
     notice.textContent = notes.join(" ");
     this.renderError();
     this.el("status").textContent = message ? t[message] : "";
+    if (this.room) this.room.status();
+    else {
+      this.roomButton.hidden = !this.data;
+      this.roomButton.disabled = !!(this.busy || this.dirty);
+    }
   }
 
   render() {
@@ -1328,6 +2414,7 @@ class ScheduleEditor extends HTMLElement {
     this.el("toggle").hidden = !this.data;
     this.status();
     if (!this.data) return;
+    this.room?.render();
     this.el("enabled").checked = this.draft.enabled;
     this.copyPanel(false);
     this.renderMembers();
@@ -1370,9 +2457,10 @@ class ScheduleEditor extends HTMLElement {
     // Switching the preview affects only this graph. Manual settings are read-only.
     const host = this.el("members");
     host.replaceChildren();
-    this.data.members.forEach((m, i) => {
+    const members = this.room ? this.room.devices : this.data.members;
+    members.forEach((m, i) => {
       const label = (m.name || m.entity_id) + " · " + this.temperature(m.manual);
-      if (this.data.members.length === 1) {
+      if (members.length === 1) {
         const name = document.createElement("strong");
         name.textContent = label;
         host.append(name);
@@ -1502,7 +2590,7 @@ class ScheduleEditor extends HTMLElement {
   draw() {
     if (!this.data) return;
     const svg = this.el("plot");
-    const manual = this.data.members[this.member]?.manual;
+    const manual = (this.room ? this.room.devices : this.data.members)[this.member]?.manual;
     const parts = periods(this.draft.enabled ? this.rows : [], manual);
     const active = parts.find((p) => p.a <= this.minute && this.minute < p.b);
     const desc =

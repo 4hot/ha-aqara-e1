@@ -143,6 +143,14 @@ class ValveGuard:
         return self.active
 
     @property
+    def fault(self) -> str | None:
+        """Expose the highest-priority *confirmed* diagnostic without polling."""
+        for key in ("valve_alarm", "setup", "calibrated"):
+            if key in self._faults:
+                return "uncalibrated" if key == "calibrated" else key
+        return None
+
+    @property
     def active(self) -> bool:
         """Report the current pause without processing events from the UI."""
         return bool(self._faults or (self.until and dt_util.utcnow() < self.until))

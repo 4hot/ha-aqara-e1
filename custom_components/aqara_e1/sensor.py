@@ -85,7 +85,10 @@ class MeanSensor(E1Sensor):
         feed = self.coordinator.feed
         select = self.hass.states.get(feed.select)
         active = feed.room.active_source
+        health = self.coordinator.recovery.diagnostics()
         return {
+            "recovery_status": health["status"],
+            "recovery_reason": health["reason"],
             "available_sources": feed.room.count,
             "temperature_mode": feed.room.mode,
             "active_source_index": feed.room.sources.index(active) + 1

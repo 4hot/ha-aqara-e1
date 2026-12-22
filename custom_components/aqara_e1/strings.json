@@ -4,7 +4,7 @@
     "step": {
       "user": {
         "title": "1/4 · Select thermostats",
-        "description": "Choose one or more Aqara E1 thermostats from Zigbee2MQTT. The first is the primary thermostat. You can add or remove other thermostats later. Turn off any old automations that send temperature readings or control heating when windows open.",
+        "description": "[Open the five-step room wizard]({url}) to edit the schedule and protection together, or use the basic form below.\n\nChoose one or more Aqara E1 thermostats from Zigbee2MQTT. The first is the primary thermostat. You can add or remove other thermostats later. Turn off any old automations that send temperature readings or control heating when windows open.",
         "data": {
           "climate": "Aqara E1 thermostats",
           "sync_temperature": "Sync target temperature",
@@ -49,7 +49,9 @@
       "already_configured": "A selected thermostat already belongs to a room. Remove it from this selection or edit its existing room.",
       "no_thermostats": "No Aqara E1 thermostats found. Pair the device with Zigbee2MQTT and enable its MQTT climate entity.",
       "missing_controls": "Enable the climate, Sensor (select) and External temperature input (number) entities for each selected MQTT thermostat.",
-      "thermostat_changed": "A thermostat was replaced during setup. Start again and select the correct device."
+      "thermostat_changed": "A thermostat was replaced during setup. Start again and select the correct device.",
+      "settings_changed": "A room input changed. Reopen the wizard and select the inputs again.",
+      "native_schedule": "This thermostat's built-in schedule is on or unavailable. Turn off the room schedule in the editor before adding the thermostat."
     },
     "error": {
       "missing_controls": "Enable the climate, Sensor (select) and External temperature input (number) entities for each selected MQTT thermostat.",
@@ -86,8 +88,10 @@
           "thermostats": "Select thermostats",
           "temperature": "Temperature",
           "ventilation": "Ventilation",
-          "schedule": "Heating schedule"
-        }
+          "schedule": "Heating schedule",
+          "protection": "Protection and recovery"
+        },
+        "description": "[Open all five sections in one window]({url}) and save them together. Individual sections are also available below."
       },
       "thermostats": {
         "title": "Select thermostats",
@@ -150,6 +154,10 @@
           "confirm": "Remove the listed sensors from this room"
         },
         "submit": "Save changes"
+      },
+      "protection": {
+        "title": "Protection and recovery",
+        "description": "[Edit protection and recovery]({url}) for each thermostat. Calibration always needs your confirmation."
       }
     },
     "error": {
@@ -220,6 +228,30 @@
     "window_recovery": {
       "title": "Check heating on {climate}",
       "description": "After the room was re-enabled, Aqara E1 could not confirm the previous ventilation pause on `{climate}`. Automatic restoration is suspended. Check the thermostat and its connection. Once all windows are closed, select the desired heating mode and temperature manually. Wait for the thermostat to report the change."
+    },
+    "recovery_setup": {
+      "title": "Check {climate}",
+      "description": "The E1 is in setup mode. Check its mounting and calibration."
+    },
+    "recovery_uncalibrated": {
+      "title": "Check {climate}",
+      "description": "Calibration is incomplete. Check the mounting before operating the motor."
+    },
+    "recovery_valve_alarm": {
+      "title": "Check {climate}",
+      "description": "The E1 reported a valve alarm. Check the radiator valve and mounting before continuing."
+    },
+    "recovery_failed": {
+      "title": "Check {climate}",
+      "description": "The E1 could not confirm all settings. Check the battery, MQTT connection and relevant entities in the room settings."
+    },
+    "recovery_ok": {
+      "title": "Settings restored on {climate}",
+      "description": "The E1 confirmed its settings after recovery."
+    },
+    "recovery_prompt": {
+      "title": "Check {climate}",
+      "description": "The E1 needs calibration. Check that the thermostat is firmly attached to its radiator. Open the wrench on its card and confirm the mounting before starting the motor."
     }
   }
 }

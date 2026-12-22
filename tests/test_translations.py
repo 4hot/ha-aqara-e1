@@ -59,6 +59,13 @@ async def test_localized_menu_and_fields(hass, lang, labels):
                     )[key]
                 )
     options = localized["options"]["step"]
+    assert (
+        options["sections"]["menu_options"]["protection"]
+        == options["protection"]["title"]
+    )
+    assert "]({url})" in options["sections"]["description"]
+    assert "]({url})" in options["protection"]["description"]
+    assert "]({url})" in localized["config"]["step"]["user"]["description"]
     for step, label in zip(
         ("thermostats", "temperature", "ventilation", "schedule"), labels, strict=True
     ):

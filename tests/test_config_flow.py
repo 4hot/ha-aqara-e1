@@ -68,7 +68,7 @@ async def start(hass):
 
 
 async def section(hass, entry, name):
-    """Choose one of the four independent settings screens from the gear menu."""
+    """The native menu offers a direct room link and five shortcuts."""
     options = hass.config_entries.options
     menu = await options.async_init(entry.entry_id)
     assert menu["type"] is FlowResultType.MENU
@@ -78,7 +78,11 @@ async def section(hass, entry, name):
         "temperature",
         "ventilation",
         "schedule",
+        "protection",
     ]
+    assert menu["description_placeholders"]["url"] == (
+        f"/aqara-e1-schedule?entry_id={entry.entry_id}&room=1"
+    )
     assert not menu.get("sort")
     form = await options.async_configure(menu["flow_id"], {"next_step_id": name})
     assert form["step_id"] == name

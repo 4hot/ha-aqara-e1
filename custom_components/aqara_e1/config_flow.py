@@ -2,6 +2,7 @@
 
 from collections import Counter
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlencode
 
@@ -9,6 +10,7 @@ import probatio
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigFlowResult
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import selector
@@ -35,6 +37,7 @@ from .const import (
     PANEL_PATH,
 )
 from .discovery import bind_inputs, mqtt_control_ids, mqtt_sibling, trusted_input
+from .protection import CONF_PROTECTION
 from .schedule import native_state
 
 _SECTIONS = {
@@ -377,6 +380,28 @@ def _validate(
     return errors
 
 
+@dataclass(frozen=True)
+class _PreparedRoom:
+    """Only the administrator API can prepare this non-JSON input."""
+
+    devices: list[dict[str, str]]
+    options: dict[str, Any]
+
+
+async def async_create_room(
+    hass: HomeAssistant, devices: list[dict[str, str]], options: dict[str, Any]
+) -> config_entries.ConfigEntry:
+    """Finish the graphical wizard via Core's normal create-entry lifecycle."""
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": config_entries.SOURCE_USER},
+        data={"prepared_room": _PreparedRoom(devices, options)},
+    )
+    if result["type"] is not FlowResultType.CREATE_ENTRY:
+        raise ValueError(result.get("reason", "settings_changed"))
+    return result["result"]
+
+
 class AqaraE1ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Set up a room in order, then offer the optional editor for the saved room."""
 
@@ -398,6 +423,46 @@ class AqaraE1ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
+        if user_input and isinstance(
+            draft := user_input.get("prepared_room"), _PreparedRoom
+        ):
+            selected = [d[CONF_CLIMATE] for d in draft.devices]
+            if not selected:
+                return self.async_abort(reason="no_thermostats")
+            await self.async_set_unique_id(draft.devices[0][CONF_UNIQUE_ID])
+            self._abort_if_unique_id_configured()
+            devices, error = _resolve(self.hass, _thermostats(self.hass), selected)
+            if error or devices != draft.devices:
+                return self.async_abort(reason=error or "thermostat_changed")
+            primary = dict(devices[0])
+            primary.pop(CONF_UNIQUE_ID)
+            options = {**draft.options, CONF_EXTRA_THERMOSTATS: devices[1:]}
+            if options.get(CONF_SCHEDULE, {}).get("enabled") and any(
+                native_state(self.hass, name) is not False for name in selected
+            ):
+                return self.async_abort(reason="native_schedule")
+            refreshed = dict(options)
+            bind_inputs(self.hass, refreshed, options)
+            if (
+                refreshed != options
+                or not all(
+                    _is_temperature(self.hass, name)
+                    for name in options[CONF_TEMPERATURES]
+                )
+                or not all(self.hass.states.get(name) for name in options[CONF_WINDOWS])
+                or any(
+                    not trusted_input(
+                        self.hass, options.get(CONF_INPUT_BINDINGS, {}), name
+                    )
+                    for name in (*options[CONF_TEMPERATURES], *options[CONF_WINDOWS])
+                )
+            ):
+                return self.async_abort(reason="settings_changed")
+            return self.async_create_entry(
+                title=group_title(self.hass, primary, options),
+                data=primary,
+                options=options,
+            )
         thermostats = _thermostats(self.hass)
         if not thermostats:
             return self.async_abort(reason="no_thermostats")
@@ -422,9 +487,15 @@ class AqaraE1ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 return await self.async_step_temperature()
             errors[CONF_CLIMATE] = error
         self._offered = {name: item.unique_id for name, item in thermostats.items()}
+        # A first installation has no loaded entry to register the panel yet.
+        if "frontend" in self.hass.config.components:
+            from .panel import async_setup_panel
+
+            await async_setup_panel(self.hass)
         schema = _settings_schema(self.hass, thermostats, "thermostats")
         return self.async_show_form(
             step_id="user",
+            description_placeholders={"url": f"/{PANEL_PATH}?entry_id=new&room=1"},
             data_schema=self.add_suggested_values_to_schema(schema, user_input),
             errors=errors,
             last_step=False,
@@ -519,7 +590,24 @@ class AqaraE1OptionsFlow(config_entries.OptionsFlow):
     ) -> ConfigFlowResult:
         return self.async_show_menu(
             step_id="sections",
-            menu_options=[*_SECTIONS, "schedule"],
+            menu_options=[*_SECTIONS, "schedule", "protection"],
+            description_placeholders={
+                "url": _editor_link(self.config_entry)["url"] + "&room=1"
+            },
+        )
+
+    async def async_step_protection(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Open the room editor with the per-device policies selected."""
+        if user_input is not None:
+            return self.async_create_entry(data=self.config_entry.options)
+        url = _editor_link(self.config_entry)["url"] + "&room=1&step=4"
+        return self.async_show_form(
+            step_id="protection",
+            data_schema=probatio.Schema({}),
+            description_placeholders={"url": url},
+            last_step=True,
         )
 
     async def async_step_thermostats(
@@ -678,6 +766,19 @@ class AqaraE1OptionsFlow(config_entries.OptionsFlow):
                     **user_input,
                 }
                 bind_inputs(self.hass, options, user_input)
+                if section == "thermostats" and CONF_PROTECTION in options:
+                    uids = {entry.unique_id} | {
+                        item[CONF_UNIQUE_ID] for item in options[CONF_EXTRA_THERMOSTATS]
+                    }
+                    saved = options[CONF_PROTECTION]
+                    options[CONF_PROTECTION] = {
+                        **saved,
+                        "members": {
+                            uid: rule
+                            for uid, rule in saved.get("members", {}).items()
+                            if uid in uids
+                        },
+                    }
                 return self.async_create_entry(data=options)
         else:
             self._original = current

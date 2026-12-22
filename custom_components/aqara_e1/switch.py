@@ -8,6 +8,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.update_coordinator import (
     CoordinatorEntity,
     DataUpdateCoordinator,
@@ -15,6 +16,7 @@ from homeassistant.helpers.update_coordinator import (
 from homeassistant.util import dt as dt_util
 
 from . import E1Controller, E1Entry
+from .calibration import card_health
 from .const import (
     CONF_SCHEDULE,
     CONF_SYNC_MODE,
@@ -82,6 +84,9 @@ class ScheduleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         super().__init__(hass, _LOGGER, name=f"{DOMAIN}.schedule", config_entry=entry)
         self.entry = entry
         self._room = entry.runtime_data
+        self._health_entities: set[str] = set()
+        self._cancel_health = None
+        entry.async_on_unload(self._stop_health)
         self._refresh_bindings()
         self._publish()
         for valve in self._room.controllers.values():
@@ -91,6 +96,12 @@ class ScheduleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 er.EVENT_ENTITY_REGISTRY_UPDATED, self._registry_changed
             )
         )
+
+    @callback
+    def _stop_health(self) -> None:
+        if self._cancel_health is not None:
+            self._cancel_health()
+            self._cancel_health = None
 
     @callback
     def _refresh_bindings(self) -> None:
@@ -104,6 +115,35 @@ class ScheduleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             name: _bindings(registry, valve)
             for name, valve in self._room.controllers.items()
         }
+        # A late "alarm off" report or a newly discovered button can make
+        # calibration available without changing the existing setup fault.
+        entities = {
+            entity_id
+            for name in self._members
+            for domain, key in (
+                ("button", "calibrate"),
+                ("button", "button_calibrate"),
+                ("binary_sensor", "valve_alarm"),
+                ("binary_sensor", "setup"),
+                ("binary_sensor", "calibrated"),
+            )
+            if (
+                entity_id := mqtt_sibling(
+                    registry, registry.async_get(name), domain, key
+                )
+            )
+        }
+        if entities != self._health_entities:
+            self._stop_health()
+            self._health_entities = entities
+            if entities:
+                self._cancel_health = async_track_state_change_event(
+                    self.hass, list(entities), self._health_reported
+                )
+
+    @callback
+    def _health_reported(self, event) -> None:
+        self._publish()
 
     @callback
     def _registry_changed(self, event) -> None:
@@ -113,8 +153,10 @@ class ScheduleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         old = event.data.get("old_entity_id", entity_id)
         item = registry.async_get(entity_id)
         # Filter unrelated registry events before looking up any device siblings.
-        known = old in self._members or any(
-            old in links.values() for links in self._members.values()
+        known = (
+            old in self._health_entities
+            or old in self._members
+            or any(old in links.values() for links in self._members.values())
         )
         if not known:
             if not item:
@@ -156,7 +198,11 @@ class ScheduleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 or valve.windows.saved is not None
                 or self._room.sync.schedule_paused(name),
             )
-            members[name] = {**self._members[name], "phase": phase}
+            members[name] = {
+                **self._members[name],
+                "phase": phase,
+                **card_health(valve),
+            }
         data = {
             "aqara_e1": True,
             "entry_id": self.entry.entry_id,

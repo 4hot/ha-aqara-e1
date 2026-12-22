@@ -23,6 +23,7 @@ from homeassistant.helpers.event import (
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
+from .calibration import register_calibration
 from .const import (
     CONF_CLIMATE,
     CONF_EXTRA_THERMOSTATS,
@@ -36,6 +37,7 @@ from .const import (
 )
 from .discovery import ValveIdentity, bind_inputs, trusted_input
 from .panel import async_setup_panel
+from .recovery import ValveRecovery, recovery_store
 from .removal import async_clear_disabled_issue, async_disable_room, async_release
 from .schedule import (
     ValveSchedule,
@@ -57,6 +59,7 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     """Expose the editor and authenticated API once for all rooms."""
+    register_calibration(hass)
     await async_setup_panel(hass)
     return True
 
@@ -90,6 +93,15 @@ class E1Controller(DataUpdateCoordinator):
         )
         self._blocked = False
         self.feed = TemperatureFeed(hass, controls, temperature, self.identity)
+        self.recovery = ValveRecovery(
+            hass,
+            entry,
+            key,
+            controls.get(CONF_UNIQUE_ID, entry.unique_id),
+            controls[CONF_CLIMATE],
+            self.feed,
+            online,
+        )
         self.windows = Ventilation(
             hass,
             entry,
@@ -117,6 +129,7 @@ class E1Controller(DataUpdateCoordinator):
         blocked = not self.identity.matches()
         if self._blocked != blocked:
             self.feed.reset()
+            self.recovery.availability_changed()
             self.windows.reset_attempts()
             room.sync.reset()
             if not blocked:
@@ -184,7 +197,11 @@ class E1Controller(DataUpdateCoordinator):
                     _LOGGER.warning("Window control failed (%s)", type(err).__name__)
                 if not room.online() or not self.verify_identity(room):
                     return
-                baseline = room.sync.restore(self.windows.climate, dt_util.utcnow())
+                if self.recovery.awaiting_native_off():
+                    self.schedule.preserve_manual()
+                    baseline = None
+                else:
+                    baseline = room.sync.restore(self.windows.climate, dt_util.utcnow())
                 await room.sync.async_apply(self.windows.climate)
 
                 def blocked() -> bool:
@@ -193,6 +210,7 @@ class E1Controller(DataUpdateCoordinator):
                         or not self.identity.matches()
                         or self.windows.open is not False
                         or self.windows.saved is not None
+                        or self.recovery.awaiting_native_off()
                         or room.sync.isolated(self.windows.climate)
                         or room.sync.waiting(self.windows.climate)
                     )
@@ -208,10 +226,16 @@ class E1Controller(DataUpdateCoordinator):
                         )
                 if room.online() and self.verify_identity(room):
                     try:
-                        await self.feed.async_update(dt_util.utcnow())
+                        if (
+                            await self.recovery.async_update(dt_util.utcnow())
+                            and room.online()
+                            and self.verify_identity(room)
+                        ):
+                            await self.feed.async_update(dt_util.utcnow())
                     except (HomeAssistantError, TimeoutError) as err:
                         _LOGGER.warning(
-                            "Temperature feed failed (%s)", type(err).__name__
+                            "E1 settings or temperature feed failed (%s)",
+                            type(err).__name__,
                         )
                     finally:
                         if not room.stopped:
@@ -349,8 +373,12 @@ class Room:
 
     @callback
     def _guard_changed(self, climate: str) -> None:
+        valve = self.controllers[climate]
+        valve.recovery.arm()
         self._schedule_deadline()
-        self.controllers[climate].async_update_listeners()
+        valve.async_update_listeners()
+        if self.online():
+            self._dispatch(valve)
 
     async def async_start(self) -> None:
         """Load each snapshot before taking an initial reading of all room inputs."""
@@ -364,13 +392,23 @@ class Room:
             *(
                 load()
                 for valve in valves
-                for load in (valve.windows.async_load, valve.schedule.async_load)
+                for load in (
+                    valve.windows.async_load,
+                    valve.schedule.async_load,
+                    valve.recovery.async_load,
+                )
             )
         )
         self.connected = mqtt.is_connected(self.hass)
         self.temperature.start(self.hass, dt_util.utcnow())
         for valve in valves:
             valve.windows.start()
+            self._entry.async_on_unload(
+                valve.recovery.start(
+                    self.sync.guard(valve.windows.climate),
+                    lambda v=valve: self._dispatch(v),
+                )
+            )
         for unsubscribe in (
             *self.sync.start(self._guard_changed),
             async_track_state_change_event(self.hass, watch, self._changed),
@@ -405,6 +443,7 @@ class Room:
         async def release(extra):
             valve = self.controllers[extra[CONF_CLIMATE]]
             async with valve._lock:
+                await recovery_store(self.hass, valve.key).async_remove()
                 await async_release(
                     self.hass,
                     valve.key,
@@ -430,6 +469,7 @@ class Room:
         self.connected = connected
         for valve in self.controllers.values():
             valve.feed.reset()
+            valve.recovery.availability_changed()
             valve.windows.reset_attempts()
             valve.schedule.interrupted()
         self._wake()
@@ -491,6 +531,7 @@ class Room:
             if entity_id == valve.feed.select:
                 valve.feed.acknowledge(event.data.get("new_state"))
             elif entity_id == valve.windows.climate:
+                valve.recovery.availability_changed()
                 old, new = event.data.get("old_state"), event.data.get("new_state")
                 if self.connected:
                     valve.windows.observe_pause(new)
@@ -523,6 +564,7 @@ class Room:
             self.temperature.fallback_at,
             *(v.feed.fallback_at for v in self.controllers.values()),
             *(v.schedule.resume_at for v in self.controllers.values()),
+            *(v.recovery.deadline for v in self.controllers.values()),
             next_boundary(now)
             if self._entry.options.get(CONF_SCHEDULE, {}).get("enabled")
             else None,
@@ -649,6 +691,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: E1Entry) -> bool:
 async def async_remove_entry(hass: HomeAssistant, entry: E1Entry) -> None:
     """HA already unloaded the room and discarded its runtime data."""
     await asyncio.gather(
+        *(recovery_store(hass, key).async_remove() for key, _ in _members(entry)),
         *(
             async_release(
                 hass,
@@ -659,5 +702,5 @@ async def async_remove_entry(hass: HomeAssistant, entry: E1Entry) -> None:
                 bindings=entry.options.get(CONF_INPUT_BINDINGS),
             )
             for key, controls in _members(entry)
-        )
+        ),
     )
