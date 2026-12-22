@@ -8,7 +8,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
-from build import ROOT, component_files, release_version, write_file
+from build import ROOT, STABLE_VERSION, component_files, release_version, write_file
 
 DIST = ROOT / "dist"
 COMPONENT = "custom_components/aqara_e1"
@@ -39,18 +39,37 @@ PUBLIC_PATTERNS = (
 )
 
 
+def _check_downloads(path: Path, version: str) -> None:
+    text = path.read_text(encoding="utf-8")
+    downloads = re.findall(r"aqara-e1-([0-9][\w.+-]*)\.zip", text)
+    if set(downloads) != {version}:
+        raise ValueError(f"Check install ZIP version in {path.name}")
+
+
 def verify_docs(version: str) -> Path:
+    """Keep installation links on stable while the beta exists only in CI."""
     notes = ROOT / "releases" / f"v{version}.md"
     title = notes.read_text(encoding="utf-8").splitlines()[0]
     if title != f"# Aqara E1 v{version}":
         raise ValueError(f"{notes.name} title must match manifest v{version}")
-    for name in ("README.md", "docs/guide.en.md", "docs/guide.ru.md", notes):
-        text = (ROOT / name).read_text(encoding="utf-8")
-        downloads = re.findall(r"aqara-e1-([0-9.]+)\.zip", text)
-        if set(downloads) != {version}:
-            raise ValueError(f"Check install ZIP version in {name}")
-        if name == "README.md" and f"](releases/v{version}.md)" not in text:
-            raise ValueError("Update the release notes link in README.md")
+    _check_downloads(notes, version)
+
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    links = set(re.findall(r"\]\(releases/v([^/)]+)\.md\)", readme))
+    if len(links) != 1:
+        raise ValueError("Expected one release version in README.md")
+    stable = links.pop()
+    if not re.fullmatch(STABLE_VERSION, stable):
+        raise ValueError("README.md must link to stable release notes")
+    if "-beta." in version:
+        target = version.split("-", 1)[0]
+        if tuple(map(int, stable.split("."))) >= tuple(map(int, target.split("."))):
+            raise ValueError("Beta target must be newer than the documented release")
+        _check_downloads(ROOT / "releases" / f"v{stable}.md", stable)
+    elif stable != version:
+        raise ValueError("Update the release notes link in README.md")
+    for name in ("README.md", "docs/guide.en.md", "docs/guide.ru.md"):
+        _check_downloads(ROOT / name, stable)
     return notes
 
 
@@ -127,7 +146,7 @@ def prepare() -> None:
         for path in (install, repo, release)
     )
     (DIST / "SHA256SUMS").write_text(checksums, encoding="utf-8")
-    print(f"GitLab and GitHub release tag: v{version}")
+    print(f"Verified package v{version}")
     print(checksums, end="")
 
 

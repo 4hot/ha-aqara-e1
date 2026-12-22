@@ -4,6 +4,8 @@
 
 [English](#english) · [Русский](#русский) · [Release notes / Что нового в v0.5.11](releases/v0.5.11.md) · [MIT](LICENSE)
 
+[Testing the beta branch / Тестирование ветки beta](RELEASING.md#beta)
+
 Control all the [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqtt.io/devices/SRTS-A01.html) valves in a room through Zigbee2MQTT. Use the temperature where you sit, pause heating when a window opens and set a weekly schedule.
 
 Управляйте всеми термоголовками Aqara E1 в комнате через Zigbee2MQTT. Выберите датчики у рабочего стола или дивана, настройте проветривание и задайте график отопления.

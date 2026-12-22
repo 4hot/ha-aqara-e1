@@ -11,6 +11,8 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPONENT = ROOT / "custom_components" / "aqara_e1"
+_NUMBER = r"(?:0|[1-9][0-9]*)"
+STABLE_VERSION = rf"{_NUMBER}\.{_NUMBER}\.{_NUMBER}"
 
 
 def release_version() -> str:
@@ -18,9 +20,19 @@ def release_version() -> str:
     version = loads((COMPONENT / "manifest.json").read_text(encoding="utf-8"))[
         "version"
     ]
-    if not fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+    if not isinstance(version, str) or not fullmatch(
+        rf"{STABLE_VERSION}(?:-beta\.[1-9][0-9]*)?", version
+    ):
         raise ValueError(f"Invalid manifest version: {version}")
     git_ref = environ.get("GITHUB_REF", "")
+    # Check the target as well. PR and MR pipelines use a temporary merge ref.
+    if "-beta." in version and (
+        git_ref == "refs/heads/main"
+        or environ.get("GITHUB_BASE_REF") == "main"
+        or environ.get("CI_COMMIT_BRANCH") == "main"
+        or environ.get("CI_MERGE_REQUEST_TARGET_BRANCH_NAME") == "main"
+    ):
+        raise ValueError("A beta manifest cannot be built for main")
     tags = [environ.get("CI_COMMIT_TAG")]
     if git_ref.startswith("refs/tags/"):
         tags.append(git_ref.removeprefix("refs/tags/"))
