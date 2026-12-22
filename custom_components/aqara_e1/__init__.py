@@ -48,7 +48,7 @@ from .schedule import (
     native_switch,
     next_boundary,
 )
-from .sync import RoomSync
+from .sync import RoomSync, forget_pauses
 from .temperature import RoomTemperature, TemperatureFeed
 from .window_detection import (
     async_release_detector,
@@ -137,7 +137,7 @@ class E1Controller(DataUpdateCoordinator):
             self.feed.reset()
             self.recovery.availability_changed()
             self.windows.reset_attempts()
-            room.sync.reset()
+            room.sync.reset(keep_minimum=True)
             if not blocked:
                 self.clear_identity_issue()
             else:
@@ -416,7 +416,7 @@ class Room:
                 )
             )
         for unsubscribe in (
-            *self.sync.start(self._guard_changed),
+            *self.sync.start(self._guard_changed, self._entry.entry_id),
             async_track_state_change_event(self.hass, watch, self._changed),
             async_track_state_report_event(
                 self.hass, [valve.feed.select for valve in valves], self._reported
@@ -431,6 +431,8 @@ class Room:
 
     @callback
     def _stop(self) -> None:
+        if not self.stopped and self._entry.disabled_by is None:
+            self.sync.save_pauses(self._entry.entry_id)
         self.stopped = True
         for valve in self.controllers.values():
             valve.clear_identity_issue()
@@ -445,6 +447,7 @@ class Room:
             extra[CONF_UNIQUE_ID]
             for extra in self._entry.options.get(CONF_EXTRA_THERMOSTATS, [])
         }
+        retained = []
 
         async def finish(valve):
             async with valve._lock:
@@ -452,11 +455,10 @@ class Room:
                 await detector.async_flush()
                 uid = detector.uid
                 options = self._entry.options
-                if (
-                    not detector.active
-                    or uid not in members | {self._entry.unique_id}
-                    or automatic(options, uid)
-                ):
+                if not detector.active or uid not in members | {self._entry.unique_id}:
+                    return
+                if automatic(options, uid):
+                    retained.append(detector)
                     return
 
                 # The room still owns this thermostat, but no longer overrides
@@ -507,6 +509,14 @@ class Room:
                 if extra[CONF_UNIQUE_ID] not in members
             )
         )
+
+        # HA discards the room between unload and removal. Persist edits to
+        # retained snapshots, including any arriving while another one saves.
+        handled = set()
+        while changes := edited - handled:
+            handled.update(changes)
+            for detector in retained:
+                await detector.async_keep_edits(changes)
 
     @callback
     def _connection(self, connected: bool) -> None:
@@ -740,6 +750,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: E1Entry) -> bool:
 
 async def async_remove_entry(hass: HomeAssistant, entry: E1Entry) -> None:
     """HA already unloaded the room and discarded its runtime data."""
+    forget_pauses(hass, entry.entry_id)
     uids = {
         member.get(CONF_UNIQUE_ID, entry.unique_id) for _, member in _members(entry)
     }

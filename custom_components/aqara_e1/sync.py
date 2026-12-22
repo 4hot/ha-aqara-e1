@@ -2,17 +2,20 @@
 
 import logging
 from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from math import isfinite
 from typing import TypeGuard
 
 from homeassistant.core import HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
+from homeassistant.util.hass_dict import HassKey
 
 from .away import AwayTransition
-from .const import CONF_SYNC_MODE, CONF_SYNC_TEMPERATURE
-from .guard import ValveGuard
+from .const import CONF_SYNC_MODE, CONF_SYNC_TEMPERATURE, DOMAIN
+from .guard import GuardPause, ValveGuard
 from .schedule import (
     RESUME_DELAY,
     ValveSchedule,
@@ -70,6 +73,23 @@ def _setpoint(state: State | None) -> float | None:
     return None
 
 
+@dataclass(frozen=True)
+class _Pause:
+    """The last known good target, and either a fault or a split minimum."""
+
+    manual: float | None
+    diagnostic: GuardPause | None
+    minimum_until: datetime | None
+
+
+type _Identity = tuple[str, str, str]
+_PAUSES = HassKey[dict[str, dict[_Identity, _Pause]]](f"{DOMAIN}.sync_pauses")
+
+
+def forget_pauses(hass: HomeAssistant, entry_id: str) -> None:
+    hass.data.get(_PAUSES, {}).pop(entry_id, None)
+
+
 class RoomSync:
     """Queue only changed fields. Each valve drains its own queue under its lock."""
 
@@ -104,7 +124,34 @@ class RoomSync:
         self._repairs: dict[str, float | None] = {}
         self._last_manual: dict[str, float | None] = {}
 
-    def start(self, changed: Callable[[str], None]) -> Iterator[Callable[[], None]]:
+        # Capture identity before HA can rename any of the controls.
+        registry = er.async_get(hass)
+        self._identities = {
+            name: (item.id, item.unique_id, item.device_id)
+            for name in members
+            if (item := registry.async_get(name)) and item.device_id and trusted(name)
+        }
+        self._minimum_until: dict[str, datetime] = {}
+
+    def save_pauses(self, entry_id: str) -> None:
+        """Transfer only active protection, never commands or acknowledgements."""
+        now = dt_util.utcnow()
+        pauses = {}
+        for name, identity in self._identities.items():
+            diagnostic = self._guards[name].snapshot()
+            until = self._minimum_until.get(name)
+            if diagnostic or (until and until > now):
+                pauses[identity] = _Pause(
+                    self._repairs.get(name, self._last_manual.get(name)),
+                    diagnostic,
+                    until,
+                )
+        if pauses:
+            self.hass.data.setdefault(_PAUSES, {})[entry_id] = pauses
+
+    def start(
+        self, changed: Callable[[str], None], entry_id: str
+    ) -> Iterator[Callable[[], None]]:
         """Track live diagnostics and include their deadlines in the room timer."""
 
         def isolate(name: str) -> None:
@@ -116,15 +163,37 @@ class RoomSync:
                 for key, (origin, _) in list(pending.items()):
                     if origin == name:
                         del pending[key]
+            self._minimum_until.pop(name, None)
             self._away[name].reset()
             for key in _SERVICES:
                 self._expected.pop((name, key), None)
             self._members[name].preserve_manual()
             changed(name)
 
+        pauses = self.hass.data.get(_PAUSES, {}).pop(entry_id, {})
+        now = dt_util.utcnow()
         for name, guard in self._guards.items():
-            self._last_manual[name] = _setpoint(self.hass.states.get(name))
-            yield guard.start(isolate)
+            state = self.hass.states.get(name)
+            self._last_manual[name] = _setpoint(state)
+            pause = pauses.get(self._identities.get(name))
+            diagnostic = None
+            if pause:
+                diagnostic = pause.diagnostic
+                if diagnostic and (
+                    diagnostic.faults or (diagnostic.until and diagnostic.until > now)
+                ):
+                    self._last_manual[name] = pause.manual
+                elif (
+                    pause.minimum_until
+                    and pause.minimum_until > now
+                    and _available(state)
+                    and _value(state, "temperature") == state.attributes.get("min_temp")
+                ):
+                    # Retain evidence for a late OFF. Never replay a previous
+                    # dial edit to newly added members after reconfiguration.
+                    self._minimum_until[name] = pause.minimum_until
+                    self._last_manual[name] = pause.manual
+            yield guard.start(isolate, diagnostic)
 
     def guard(self, member: str) -> ValveGuard:
         """Share the same validated diagnostics with settings recovery."""
@@ -136,8 +205,10 @@ class RoomSync:
     def schedule_paused(self, member: str) -> bool:
         return self._guards[member].active
 
-    def reset(self) -> None:
-        """Never replay old changes after a disconnect or a ventilation cycle."""
+    def reset(self, *, keep_minimum: bool = False) -> None:
+        """Discard queued commands even on a transient identity mismatch."""
+        if not keep_minimum:
+            self._minimum_until.clear()
         for changes in self._pending.values():
             changes.clear()
         self._expected.clear()
@@ -164,10 +235,11 @@ class RoomSync:
     def deadlines(self) -> Iterator[datetime | None]:
         yield from (a.deadline for a in self._away.values())
         yield from (guard.until for guard in self._guards.values())
+        yield from self._minimum_until.values()
         yield from (self._resume_at.get(name) for name in self._repairs)
 
     def waiting(self, source: str) -> bool:
-        return self._away[source].deadline is not None
+        return self._away[source].deadline is not None or source in self._minimum_until
 
     def observe(self, source: str, old: State | None, new: State | None) -> set[str]:
         """Resolve ambiguous Away temperatures before either schedule or sync sees an edit."""
@@ -190,6 +262,7 @@ class RoomSync:
             if source not in self._resume_at and _available(new):
                 self._last_manual[source] = _setpoint(new)
             self._pending[source].clear()
+            self._minimum_until.pop(source, None)
             transition.reset()
             for key in _SERVICES:
                 self._expected.pop((source, key), None)
@@ -213,6 +286,14 @@ class RoomSync:
 
         before = transition.before
         value = _value(new, "temperature")
+        minimum = self._minimum_until.get(source)
+        if minimum and (
+            dt_util.utcnow() >= minimum
+            or value != new.attributes.get("min_temp")
+            or _value(new, "preset_mode") == "away"
+        ):
+            self._minimum_until.pop(source)
+            minimum = None
         # A reset can precede every diagnostic. Catch a sudden drop to the
         # minimum followed by Off (one or two reports). An ordinary Off at
         # an already established minimum remains a valid room command.
@@ -224,7 +305,9 @@ class RoomSync:
             and value is not None
             and value == new.attributes.get("min_temp")
             and (
-                transition.dial_from is not None or _value(old, "temperature") != value
+                minimum is not None
+                or transition.dial_from is not None
+                or _value(old, "temperature") != value
             )
             and "off" not in self._outstanding(source, "hvac_mode")
             and value not in self._outstanding(source, "temperature")
@@ -253,6 +336,14 @@ class RoomSync:
             or schedule.expects(value)
             or recovered,
         )
+        # A registry rename may reset every queued edit before unloading.
+        # Keep the original deadline independently, never the queued command.
+        if (
+            transition.dial_from
+            and transition.deadline
+            and value == new.attributes.get("min_temp")
+        ):
+            self._minimum_until[source] = transition.deadline
         waiting = self.waiting(source) or recovered
         generated = schedule.observe(old, new, paused=waiting)
         if not self.waiting(source) and (manual := _setpoint(new)) is not None:
@@ -262,6 +353,8 @@ class RoomSync:
     def release_dials(self, now: datetime) -> None:
         """No Away report followed. Process only the held temperature, once."""
         for source, transition in self._away.items():
+            if source in self._minimum_until and self._minimum_until[source] <= now:
+                self._minimum_until.pop(source)
             old = transition.dial_from
             if (
                 not old
@@ -331,6 +424,7 @@ class RoomSync:
                 old, "temperature"
             ):
                 self._away[source].reset()
+                self._minimum_until.pop(source, None)
         if not changes:
             return set()
         for key in changes:
@@ -343,9 +437,12 @@ class RoomSync:
                 and not self.isolated(target)
                 and _available(self.hass.states.get(target))
             ):
-                if "temperature" in changes and self._away[target].dial_from:
+                if "temperature" in changes and (
+                    self._away[target].dial_from or target in self._minimum_until
+                ):
                     # This edit is newer than the unconfirmed dial report.
                     self._away[target].reset()
+                    self._minimum_until.pop(target, None)
                 self._pending[target].update(
                     {key: (source, value) for key, value in changes.items()}
                 )

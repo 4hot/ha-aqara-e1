@@ -1,6 +1,7 @@
 """Isolate one radiator while its E1 is resetting or reporting a valve fault."""
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from homeassistant.core import HomeAssistant, State, callback
@@ -20,6 +21,14 @@ _SIGNALS = {
 }
 
 
+@dataclass(frozen=True)
+class GuardPause:
+    """Diagnostic evidence only. A reload must not restart a settling timer."""
+
+    faults: frozenset[str]
+    until: datetime | None
+
+
 class ValveGuard:
     """Track optional diagnostics by MQTT identity, even after late discovery."""
 
@@ -33,8 +42,20 @@ class ValveGuard:
         self._counter: int | None = None
         self.until: datetime | None = None
 
-    def start(self, changed: Callable[[str], None]) -> Callable[[], None]:
+    def snapshot(self) -> GuardPause | None:
+        if self.active:
+            return GuardPause(frozenset(self._faults), self.until)
+        return None
+
+    def start(
+        self, changed: Callable[[str], None], pause: GuardPause | None = None
+    ) -> Callable[[], None]:
         self._changed = changed
+        if pause:
+            self._faults.update(pause.faults)
+            self.until = pause.until
+            if self.active:
+                changed(self.climate)
         self._bind()
         cancel = self.hass.bus.async_listen(
             er.EVENT_ENTITY_REGISTRY_UPDATED, self._registry_changed
@@ -66,7 +87,7 @@ class ValveGuard:
             for key, domain in _SIGNALS.items()
             if (name := mqtt_sibling(self._registry, climate, domain, key))
         }
-        if self._watch == watch:
+        if self._watch == watch and not self._faults.difference(watch.values()):
             return
         if self._unsubscribe:
             self._unsubscribe()

@@ -161,6 +161,13 @@ class WindowOverride:
             self._pending = None
             self._record = {"skip": True}
 
+    async def async_keep_edits(self, switches: set[str]) -> None:
+        """Veto a later return if the user intervened during the final flush."""
+        switch = self._saved.get("switch") if self._saved else None
+        if isinstance(switch, str) and switch in switches:
+            self._record = {"skip": True}
+            await self.async_flush()
+
     def observe(self, name: str, *, report: bool = False):
         if not self.active:
             return

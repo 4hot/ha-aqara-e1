@@ -4,7 +4,7 @@
 
 [English](#english) · [Русский](#русский) · [Release notes / Что нового в v0.5.12](releases/v0.5.12.md) · [MIT](LICENSE)
 
-[v0.5.12 · Stable / Стабильная версия](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.12) · [t1, t2, t3 · Physical tests / Испытания](docs/physical-tests.md) · [Beta](RELEASING.md#beta)
+[v0.5.12 · Stable / Стабильная версия](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.12) · [t1, t2, t3 · Physical tests / Испытания](docs/physical-tests.md) · [Beta](RELEASING.md#beta) · [v0.5.13-beta.3 · Pre-release / Для тестирования](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13-beta.3)
 
 Control all the [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqtt.io/devices/SRTS-A01.html) valves in a room through Zigbee2MQTT. Use the temperature where you sit, pause heating when a window opens and set a weekly schedule.
 

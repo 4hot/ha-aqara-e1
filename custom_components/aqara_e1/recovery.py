@@ -66,7 +66,7 @@ class ValveRecovery:
         self._controls: dict[str, str] = {}
         self._memory: dict[str, str] = {}
         self._edits: dict[str, tuple[str, datetime]] = {}
-        self._requests: dict[str, tuple[str, datetime]] = {}
+        self._requests: dict[str, tuple[str, datetime, str]] = {}
         self._issued: set[str] = set()
         self._due: datetime | None = None
         self._attempts: dict[str, int] = {}
@@ -142,13 +142,10 @@ class ValveRecovery:
         if self._unsubscribe:
             self._unsubscribe()
             self._unsubscribe = None
-        for field, name in controls.items():
-            if (
-                field in self._memory
-                and name != self._controls.get(field)
-                and self._read(name) != self._memory[field]
-            ):
-                self.arm()
+        for field in _SWITCHES:
+            name = controls.get(field)
+            if name != self._controls.get(field):
+                self._switch_reset(field, name)
         self._controls = controls
         if controls:
             self._unsubscribe = async_track_state_change_event(
@@ -156,13 +153,36 @@ class ValveRecovery:
             )
         return True
 
+    def _switch_reset(self, field: str, name: str | None) -> None:
+        """A single rediscovery cannot invalidate a sibling's pending command."""
+        self._requests.pop(field, None)
+        self._edits.pop(field, None)
+        if field == FIELD:
+            self.detector.cancel()
+        if name and field in self._memory and self._read(name) != self._memory[field]:
+            # Use this switch's own retry window. Only a valve-wide incident
+            # (guard or connection) should restart every field's recovery.
+            self._attempts[field] = 0
+            self._retry_at[field] = dt_util.utcnow() + self._delay
+            self._failed.discard(field)
+
     async def _requested(self, event) -> None:
         """Track HA's selected switches. Remember a change only on MQTT confirmation."""
         if not self._controls:
             return
-        names = await async_targeted_switches(
-            self.hass, event, set(self._controls.values())
-        )
+        # A permission lookup may yield while an entity_id is being reused.
+        registry = self.feed.identity.registry
+        recipients = {
+            name: item.id
+            for name in self._controls.values()
+            if (item := registry.async_get(name))
+        }
+        names = await async_targeted_switches(self.hass, event, set(recipients))
+        names = {
+            name
+            for name in names
+            if (item := registry.async_get(name)) and item.id == recipients[name]
+        }
         if not names:
             return
         if self.detector.active and self._controls.get(FIELD) in names:
@@ -194,6 +214,7 @@ class ValveRecovery:
                 self._requests[field] = (
                     target,
                     dt_util.utcnow() + timedelta(seconds=30),
+                    recipients[name],
                 )
 
     @callback
@@ -209,10 +230,11 @@ class ValveRecovery:
             or old.state not in ("on", "off")
             or not new
             or new.state not in ("on", "off")
-        ) and any(
-            self._controls.get(k) == event.data["entity_id"] for k in self._memory
         ):
-            self.arm()
+            for field, name in self._controls.items():
+                if name == event.data["entity_id"]:
+                    self._switch_reset(field, name)
+                    break
         self._wake()
 
     def _live(self) -> bool:
@@ -321,7 +343,13 @@ class ValveRecovery:
             if value == self._memory.get(field):
                 continue
             request = self._requests.get(field)
-            confirmed = request and request[0] == value and now <= request[1]
+            confirmed = (
+                request
+                and request[0] == value
+                and now <= request[1]
+                and (item := self.feed.identity.registry.async_get(name))
+                and item.id == request[2]
+            )
             if (self._incident or field in self._attempts) and not confirmed:
                 continue
             if field in self._memory and not confirmed:
