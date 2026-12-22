@@ -153,7 +153,8 @@ class ScheduleCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 now,
                 connected=self._room.connected,
                 paused=valve.windows.open is not False
-                or valve.windows.saved is not None,
+                or valve.windows.saved is not None
+                or self._room.sync.schedule_paused(name),
             )
             members[name] = {**self._members[name], "phase": phase}
         data = {

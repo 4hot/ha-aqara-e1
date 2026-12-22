@@ -220,6 +220,8 @@ Enabling synchronization leaves existing targets and modes in place. The integra
 
 **After a disconnect.** For the first five seconds after an E1 becomes available, it can receive changes from another valve, but its own reports stay local. This avoids copying cached values or a delayed preset to other radiators. If you want to change the whole room, use a valve that stayed online or wait five seconds before turning the dial on the returning E1.
 
+**Calibration, restarts and valve alarms (beta.4).** Enable the optional diagnostic entities for each E1 in Home Assistant. While an E1 reports `setup=on`, `calibrated=off` or `valve_alarm=on`, its schedule and synchronization in both directions pause. Other E1s continue working. Allow 30 seconds after all warnings clear, after pressing the calibration button in Home Assistant or after `power_outage_count` changes. Pending sync commands are discarded. Make any room-wide adjustment again after the pause. Even without diagnostics, an unexpected drop to the minimum and Off in one report or within five seconds stay local. An ordinary Off at an established minimum still syncs. Without diagnostic signals, an Off report alone looks like a manual shutdown. If the alarm persists, check the valve and thermostat.
+
 Synchronization pauses as soon as a window opens and remains paused until restoration finishes. This lets each radiator return to its own settings.
 
 ### Returning from Away

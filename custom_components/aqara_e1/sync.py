@@ -12,6 +12,7 @@ from homeassistant.util import dt as dt_util
 
 from .away import AwayTransition
 from .const import CONF_SYNC_MODE, CONF_SYNC_TEMPERATURE
+from .guard import ValveGuard
 from .schedule import (
     RESUME_DELAY,
     ValveSchedule,
@@ -72,10 +73,39 @@ class RoomSync:
             self._keys.extend(("hvac_mode", "preset_mode"))
         if options.get(CONF_SYNC_TEMPERATURE):
             self._keys.append("temperature")
-        self._pending: dict[str, dict[str, Value]] = {member: {} for member in members}
+        # Keep the origin until the target lock is acquired. A late alarm can
+        # cancel this valve's edits without losing another healthy peer's edit.
+        self._pending: dict[str, dict[str, tuple[str, Value]]] = {
+            member: {} for member in members
+        }
         self._expected: dict[tuple[str, str], dict[Value, datetime]] = {}
         self._away = {member: AwayTransition() for member in members}
         self._resume_at: dict[str, datetime | None] = {}
+        self._guards = {name: ValveGuard(hass, name) for name in members}
+
+    def start(self, changed: Callable[[str], None]) -> Iterator[Callable[[], None]]:
+        """Track live diagnostics and include their deadlines in the room timer."""
+
+        def isolate(name: str) -> None:
+            self._pending[name].clear()
+            for pending in self._pending.values():
+                for key, (origin, _) in list(pending.items()):
+                    if origin == name:
+                        del pending[key]
+            self._away[name].reset()
+            for key in _SERVICES:
+                self._expected.pop((name, key), None)
+            self._members[name].preserve_manual()
+            changed(name)
+
+        for guard in self._guards.values():
+            yield guard.start(isolate)
+
+    def isolated(self, member: str) -> bool:
+        return self._guards[member].blocked()
+
+    def schedule_paused(self, member: str) -> bool:
+        return self._guards[member].active
 
     def reset(self) -> None:
         """Never replay old changes after a disconnect or a ventilation cycle."""
@@ -103,7 +133,8 @@ class RoomSync:
 
     @property
     def deadlines(self) -> Iterator[datetime | None]:
-        return (a.deadline for a in self._away.values())
+        yield from (a.deadline for a in self._away.values())
+        yield from (guard.until for guard in self._guards.values())
 
     def waiting(self, source: str) -> bool:
         return self._away[source].deadline is not None
@@ -118,6 +149,9 @@ class RoomSync:
             self._resume_at[source] = None
         elif source in self._resume_at and _available(new) and not _available(old):
             self._resume_at[source] = dt_util.utcnow() + RESUME_DELAY
+        if self.isolated(source):
+            schedule.preserve_manual()
+            return set()
         if self._paused():
             self.reset()
             schedule.observe(old, new, paused=True)
@@ -147,6 +181,25 @@ class RoomSync:
 
         before = transition.before
         value = _value(new, "temperature")
+        # A reset can precede every diagnostic. Catch a sudden drop to the
+        # minimum followed by Off (one or two reports). An ordinary Off at
+        # an already established minimum remains a valid room command.
+        if (
+            old.state == "heat"
+            and new.state == "off"
+            and _value(old, "preset_mode") != "away"
+            and _value(new, "preset_mode") != "away"
+            and value is not None
+            and value == new.attributes.get("min_temp")
+            and (
+                transition.dial_from is not None or _value(old, "temperature") != value
+            )
+            and "off" not in self._outstanding(source, "hvac_mode")
+            and value not in self._outstanding(source, "temperature")
+            and not schedule.expects(value)
+        ):
+            self._guards[source].hold()
+            return set()
         # A previous dial command may still be unconfirmed. It cannot satisfy
         # or block a new restore after this valve has actually entered Away.
         if (
@@ -176,7 +229,12 @@ class RoomSync:
         """No Away report followed. Process only the held temperature, once."""
         for source, transition in self._away.items():
             old = transition.dial_from
-            if not old or not transition.deadline or transition.deadline > now:
+            if (
+                not old
+                or not transition.deadline
+                or transition.deadline > now
+                or self.isolated(source)
+            ):
                 continue
             # A mirrored Away command can take longer than the unsolicited
             # split reports. Do not copy its frost target back to the sender.
@@ -243,19 +301,22 @@ class RoomSync:
             if (
                 target != source
                 and self._trusted(target)
+                and not self.isolated(target)
                 and _available(self.hass.states.get(target))
             ):
                 if "temperature" in changes and self._away[target].dial_from:
                     # This edit is newer than the unconfirmed dial report.
                     self._away[target].reset()
-                self._pending[target].update(changes)
+                self._pending[target].update(
+                    {key: (source, value) for key, value in changes.items()}
+                )
                 peers.add(target)
         return peers
 
     def restore(self, source: str, now: datetime) -> float | None:
         """Repair only a valve still showing Away. Let an active HA slot win."""
         transition = self._away[source]
-        if transition.dial_from or not transition.deadline:
+        if transition.dial_from or not transition.deadline or self.isolated(source):
             return None
         target = transition.before
         state = self.hass.states.get(source)
@@ -284,9 +345,11 @@ class RoomSync:
         if transition.early_target is not None:
             # The E1 may ignore a setpoint sent alongside the mode command
             # while still in Away. Retry once after a confirmed mode change.
-            self._pending[source].setdefault("temperature", transition.early_target)
+            self._pending[source].setdefault(
+                "temperature", (source, transition.early_target)
+            )
         elif not self._outstanding(source, "temperature"):
-            self._pending[source].setdefault("temperature", target)
+            self._pending[source].setdefault("temperature", (source, target))
         return None
 
     async def async_apply(self, target: str) -> None:
@@ -298,7 +361,11 @@ class RoomSync:
             if self._paused():
                 self.reset()
                 return
-            value = pending.pop(key)
+            origin, value = pending.pop(key)
+            if self.isolated(target):
+                return
+            if not self._trusted(origin) or self.isolated(origin):
+                continue
             state = self.hass.states.get(target)
             if not self._trusted(target) or not _available(state):
                 pending.clear()

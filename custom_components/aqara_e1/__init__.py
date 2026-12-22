@@ -193,6 +193,7 @@ class E1Controller(DataUpdateCoordinator):
                         or not self.identity.matches()
                         or self.windows.open is not False
                         or self.windows.saved is not None
+                        or room.sync.isolated(self.windows.climate)
                         or room.sync.waiting(self.windows.climate)
                     )
 
@@ -346,6 +347,11 @@ class Room:
             )
         )
 
+    @callback
+    def _guard_changed(self, climate: str) -> None:
+        self._schedule_deadline()
+        self.controllers[climate].async_update_listeners()
+
     async def async_start(self) -> None:
         """Load each snapshot before taking an initial reading of all room inputs."""
         valves = self.controllers.values()
@@ -366,6 +372,7 @@ class Room:
         for valve in valves:
             valve.windows.start()
         for unsubscribe in (
+            *self.sync.start(self._guard_changed),
             async_track_state_change_event(self.hass, watch, self._changed),
             async_track_state_report_event(
                 self.hass, [valve.feed.select for valve in valves], self._reported

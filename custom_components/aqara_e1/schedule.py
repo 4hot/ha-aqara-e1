@@ -320,6 +320,11 @@ class ValveSchedule:
         self._interrupted = False
         self.resume_at = None
 
+    def preserve_manual(self) -> None:
+        """A service reset invalidates the reported target, even on reconnect."""
+        self._finish_gap()
+        self._retry = None
+
     async def _save(self) -> None:
         current = self._record
         if current == self._persisted:

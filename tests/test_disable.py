@@ -83,8 +83,16 @@ async def test_disable(hass, mqtt_mock, freezer, vent):
 
 
 @pytest.mark.parametrize("action", ["off", "away"])
-async def test_manual_restart_during_disable(hass, mqtt_mock, freezer, action):
-    """Re-enable must not undo the later dial setting, even within a slot."""
+@pytest.mark.parametrize("next_day", [False, True], ids=["same-slot", "midnight"])
+async def test_manual_restart_during_disable(
+    hass, mqtt_mock, freezer, action, next_day
+):
+    """Keep a later manual edit until the next scheduled interval starts."""
+    await hass.config.async_set_time_zone("Europe/Warsaw")
+    # 12:54 or 23:54 local. The 23-minute sequence can cross a day boundary.
+    freezer.move_to(
+        "2026-12-21 22:54:00+00:00" if next_day else "2026-12-21 11:54:00+00:00"
+    )
     plan = {"enabled": True, "week": [[[0, 1440, 21]] for _ in range(7)]}
     entry = await _setup_e1(hass, mqtt_mock, action, schedule=plan)
     await _report(hass, "external", target=21)
@@ -103,11 +111,11 @@ async def test_manual_restart_during_disable(hass, mqtt_mock, freezer, action):
     _respond(hass, mqtt_mock, target=24)
     await hass.config_entries.async_set_disabled_by(entry.entry_id, None)
     await _advance(hass, freezer, 1201)
-    assert not any(
-        t.endswith(("/occupied_heating_setpoint", "/preset", "/system_mode"))
-        for t, *_ in _commands(mqtt_mock)
+    expected = [(f"{SET}/occupied_heating_setpoint", "21.0")] if next_day else []
+    assert _heating_writes(mqtt_mock) == expected
+    assert hass.states.get("climate.radiator").attributes["temperature"] == (
+        21 if next_day else 24
     )
-    assert hass.states.get("climate.radiator").attributes["temperature"] == 24
     assert await snapshot_store(hass, entry.entry_id).async_load() is None
     assert await hass.config_entries.async_unload(entry.entry_id)
 

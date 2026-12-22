@@ -89,8 +89,12 @@ class AwayTransition:
         if target == previous:
             return
         self.reset()
-        if not expected and target == _away_value(hass, new):
-            # No preset yet. Release this as a normal edit if Away never follows.
+        if not expected and target in (
+            new.attributes.get("min_temp"),
+            _away_value(hass, new),
+        ):
+            # A reset can report the minimum even if Away is configured higher.
+            # Release as an edit only if neither Away nor a reset follows.
             self.before = previous
             self.dial_from = old
             self.deadline = dt_util.utcnow() + _REPORT_GAP
