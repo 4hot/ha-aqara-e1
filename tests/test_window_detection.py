@@ -159,8 +159,9 @@ async def test_switch_renamed_then_reload(hass, mqtt_mock, freezer, entity_regis
 async def test_missing_restore_ack_is_not_replayed(hass, mqtt_mock, freezer):
     entry, _ = await _managed(hass, mqtt_mock, freezer)
     _respond(hass, mqtt_mock)
-    with patch("custom_components.aqara_e1.window_detection._CONFIRM_SECONDS", 0):
-        await _disable(hass, entry)
+    await _disable(hass, entry)
+    assert not _issue(hass, entry.entry_id)
+    await _advance(hass, freezer, 16)
     assert _issue(hass, entry.entry_id).is_persistent
     await hass.config_entries.async_remove(entry.entry_id)
     await _advance(hass, freezer, 65)
@@ -203,3 +204,108 @@ async def test_upgrade_notice_only_after_confirmed_change(hass, mqtt_mock, freez
         await hass.async_block_till_done()
         notify.assert_called_once()
         assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["restored", "assumed_state", "unavailable", "replaced", "manual_off", "expired"],
+)
+async def test_late_ack_requires_same_live_detector(
+    hass, mqtt_mock, freezer, entity_registry, case
+):
+    """Late or unrelated state changes cannot silently hide an unresolved repair."""
+    entry, name = await _managed(hass, mqtt_mock, freezer)
+    _respond(hass, mqtt_mock)
+    await _disable(hass, entry)
+    await _advance(hass, freezer, 16)
+    warning = _issue(hass, entry.entry_id)
+    assert warning and warning.is_persistent
+    if case in ("restored", "assumed_state"):
+        hass.states.async_set(name, "on", {case: True})
+    elif case == "unavailable":
+        hass.states.async_set(name, "unavailable")
+    else:
+        if case == "replaced":
+            entity_registry.async_update_entity(name, new_unique_id="replacement")
+        elif case == "manual_off":
+            await hass.services.async_call(
+                "switch", "turn_off", target={"entity_id": name}, blocking=True
+            )
+        elif case == "expired":
+            await _advance(hass, freezer, 60)
+        await _state(hass, 0, FIELD, "on")
+    await _advance(hass, freezer, 80)
+    assert _issue(hass, entry.entry_id) is warning
+    assert [value for _, value in _sent(mqtt_mock)].count("on") == 1
+
+
+@pytest.mark.parametrize("exit_by", ["disable", "remove"])
+async def test_late_ack_outlives_room(hass, mqtt_mock, freezer, exit_by):
+    """A valid ON can still resolve the warning after the controller is gone."""
+    entry, _ = await _managed(hass, mqtt_mock, freezer)
+    _respond(hass, mqtt_mock)
+    if exit_by == "remove":
+        await hass.config_entries.async_remove(entry.entry_id)
+    else:
+        await _disable(hass, entry)
+    await _advance(hass, freezer, 16)
+    assert _issue(hass, entry.entry_id)
+    await _advance(hass, freezer, 55)
+    await _state(hass, 0, FIELD, "on")
+    await _advance(hass, freezer, 90)
+    assert _issue(hass, entry.entry_id) is None
+    assert _sent(mqtt_mock) == [(f"{TOPICS[0]}/set/{FIELD}", "on")]
+
+
+@pytest.mark.parametrize("change", ["manual_off", "explicit_off", "unrelated"])
+async def test_edit_during_detector_return(hass, mqtt_mock, freezer, change):
+    """Cancel obsolete returns. An unrelated room edit must not lose the ACK."""
+    entry, name = await _managed(hass, mqtt_mock, freezer)
+    mqtt_mock.async_publish.reset_mock()
+
+    async def update(**options):
+        hass.config_entries.async_update_entry(
+            entry, options={**entry.options, **options}
+        )
+        await hass.async_block_till_done()
+
+    await update(protection={"members": {entry.unique_id: {FIELD: "ignore"}}})
+    await _advance(hass, freezer, 6)
+    if change == "manual_off":
+        await hass.services.async_call(
+            "switch", "turn_off", target={"entity_id": name}, blocking=True
+        )
+    elif change == "explicit_off":
+        await update(protection={"members": {entry.unique_id: {FIELD: "off"}}})
+    else:
+        await update(fallback_delay=7)
+        await _state(hass, 0, FIELD, "on")
+    await _advance(hass, freezer, 85)
+    assert not _issue(hass, entry.entry_id)
+    assert [value for _, value in _sent(mqtt_mock)].count("on") == 1
+    assert await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_old_watch_cannot_clear_a_new_repair(hass, mqtt_mock, freezer):
+    """A later warning for the same key is independent of the old command."""
+    entry, _ = await _managed(hass, mqtt_mock, freezer)
+    _respond(hass, mqtt_mock)
+    await _disable(hass, entry)
+    await _advance(hass, freezer, 16)
+    issue = f"detector_recovery_{entry.entry_id}"
+    assert _issue(hass, entry.entry_id)
+    ir.async_delete_issue(hass, DOMAIN, issue)
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        issue,
+        is_fixable=False,
+        is_persistent=True,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key="detector_recovery",
+        translation_placeholders={"climate": "climate.replacement"},
+    )
+    await _state(hass, 0, FIELD, "on")
+    assert _issue(hass, entry.entry_id).translation_placeholders == {
+        "climate": "climate.replacement"
+    }

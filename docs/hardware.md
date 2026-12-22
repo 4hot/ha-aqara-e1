@@ -2,7 +2,17 @@
 
 ## English
 
-**Version scope.** The installed **beta.7** card received a visual check of the new wrench menu. That check covered the appearance only. Physical tests of **v0.5.12-beta.8** are pending, including the return of built-in window detection and the calibration safeguards. The measurements below belong to the indicated builds.
+**Version scope.** The installed **beta.7** card received a visual check of the wrench menu. The tests below cover beta.8. Physical verification of **v0.5.12-beta.9** is pending.
+
+### 22 December 2026 · v0.5.12-beta.8 on three physical E1s
+
+We upgraded through HACS, restarted Home Assistant Core **2026.12.3** and checked the loaded manifest. Three SRTS-A01s reported firmware `0.0.0_1030` via Zigbee2MQTT. Two E1s shared one room.
+
+**Window detection.** With external contacts, Automatic turned the built-in detector off on all three devices. Ending automatic control restored the original On setting. During simultaneous restoration, the paired E1s reported On **1.927 s and 2.689 s after** Home Assistant had already raised separate warnings. Repeating the handoff individually cleared both. A repeated manual Off on the third E1 prevented an automatic return to On. The [beta.9 regression tests](../tests/test_window_detection_pair.py) use simulated MQTT reports at about 6.93 s and 7.69 s, based on the previous five-second timeout. Those are modeled delays, not direct radio latency measurements.
+
+**Other checks.** All 42 paired steps matched expectations across all four combinations of target and mode synchronization. In six synchronized power changes, HA reported the other valve 1.81–3.45 s later. With the schedule active, a 5 °C target followed by Off on either E1 left its peer heating at 22.5 °C. Both affected targets returned to 22.5 °C while still off, about 33.4 s after Off. We switched heating back on separately.
+
+All three E1s recovered their child lock, valve detection and external probe settings. Six requests with an invalid calibration revision were rejected, with and without the mounting flag. No calibration started. We did not simulate a mechanical failure, cut power or open physical windows. We verified the original room settings, schedules and manual targets after testing.
 
 ### 22 December 2026 · v0.5.12-beta.6 on three physical E1s
 
@@ -65,7 +75,17 @@ The check used existing records and sent no commands. [The v0.5.9 regression tes
 
 ## Русский
 
-**Границы проверки.** После установки **beta.7** пользователь визуально проверил новое меню ключа. Эта проверка касалась только внешнего вида. Испытания **v0.5.12-beta.8** на термоголовках ещё предстоят, включая возврат встроенного обнаружения окна и защиту при запуске калибровки. Ниже для каждого прогона указана его версия.
+**Границы проверки.** После установки **beta.7** пользователь визуально проверил меню ключа. Ниже приведены результаты beta.8. Проверка **v0.5.12-beta.9** на физических термоголовках ещё предстоит.
+
+### 22 декабря 2026 года · v0.5.12-beta.8 на трёх физических E1
+
+После обновления через HACS перезапустили Home Assistant Core **2026.12.3** и проверили загруженный манифест. Три SRTS-A01 с прошивкой `0.0.0_1030` работали через Zigbee2MQTT. Две E1 входили в одну комнату.
+
+**Window detection.** При внешних контактах автоматическое управление выключило встроенный детектор на трёх E1. После прекращения управления восстановилось исходное состояние «Включено». При одновременном возврате настроек двух E1 подтверждения пришли **через 1,927 и 2,689 с после** появления предупреждений в HA. При повторной проверке по одной E1 оба предупреждения исчезли. Повторная ручная команда OFF на третьей головке отменила автоматический возврат в ON. В [тестах beta.9](../tests/test_window_detection_pair.py) смоделированы ответы MQTT примерно через 6,93 и 7,69 с с учётом прежнего пятисекундного тайм-аута. Радиозадержку напрямую не измеряли.
+
+**Остальные проверки.** Все 42 шага при четырёх сочетаниях синхронизации температуры и режима дали ожидаемый результат. В шести синхронных переключениях отопления интервал между отчётами в HA составил 1,81–3,45 с. При активном графике по очереди установили каждой E1 5 °C и выключили отопление. Соседняя E1 сохраняла обогрев и 22,5 °C. Обе уставки вернулись к 22,5 °C примерно через 33,4 с после OFF. Затем каждую E1 включили отдельно.
+
+Все три E1 восстановили блокировку, контроль клапана и внешний датчик. Сервер отклонил шесть запросов калибровки с недействительным идентификатором подтверждения, с флагом крепления и без него. Калибровка не запускалась. Клапаны не блокировали, питание не отключали, окна не открывали. После теста сверили исходные настройки комнат, графики и ручные уставки.
 
 ### 22 декабря 2026 года · v0.5.12-beta.6 на трёх физических E1
 

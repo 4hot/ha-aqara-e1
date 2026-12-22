@@ -2,7 +2,7 @@
 
 # Aqara E1 for Home Assistant
 
-**User guide · v0.5.12-beta.8** · [MIT license](../LICENSE)
+**User guide · v0.5.12-beta.9** · [MIT license](../LICENSE)
 
 Control one or more [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqtt.io/devices/SRTS-A01.html) devices through Zigbee2MQTT. Create one integration entry per room. Its thermostats share temperature sensors, window contacts and a weekly heating schedule. You can also link their target temperatures, heating modes or both. The setup wizard handles this without YAML or separate automations.
 
@@ -25,7 +25,7 @@ Control one or more [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee
 
 ## Installation
 
-**Stable or beta?** The direct ZIP links below install **v0.5.11**. The five-section room editor and recovery controls in this guide are in **[v0.5.12-beta.8](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.12-beta.8)**. To try them, follow [Upgrades](#upgrades). Both versions use the same integration entry.
+**Stable or beta?** The direct ZIP links below install **v0.5.11**. The five-section room editor and recovery controls in this guide are in **[v0.5.12-beta.9](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.12-beta.9)**. To try them, follow [Upgrades](#upgrades). Both versions use the same integration entry.
 
 Use Home Assistant Core **2026.10.4 or later**. Set up MQTT and Zigbee2MQTT, pair each E1 and check that Home Assistant has discovered it. Enable these MQTT entities for each thermostat.
 
@@ -123,7 +123,9 @@ The integration records temperature and window sensor identities in the Home Ass
 
 **Remember** stores a confirmed on/off value for that E1. A direct Home Assistant switch change needs a matching report. Other changes must remain stable through the observation period. An unconfirmed setting or one already lost before first use cannot be restored. **Do not control** leaves that setting outside recovery. Turning **Restore settings** off for the room stops automatic repairs. The ordinary room temperature logic and fault monitoring continue.
 
-**Returning control of Window detection.** With **Automatic** and external contacts, beta.8 can restore the built-in detector on an existing or new E1. It must first see a live **on**, send **off** and receive confirmation from the same E1. If you disable or delete the room, remove that E1 or the last window sensor, turn off recovery or select **Do not control**, the integration tries once to restore **on**. If the device is unavailable or the return is unconfirmed, check **Settings → System → Repairs** and verify Window detection manually.
+**Returning control of Window detection.** With **Automatic** and external contacts, the integration can restore the built-in detector on an existing or new E1. It must first see a live **on**, send **off** and receive confirmation from the same E1. If you disable or delete the room, remove that E1 or the last window sensor, turn off recovery or select **Do not control**, the integration tries once to restore **on**.
+
+**When to check Repairs.** Each E1 has 15 seconds to confirm the return. You can finish saving the room while it responds. If no confirmation arrives, see **Settings → System → Repairs**. A live **on** report from that E1 during the next 60 seconds clears its warning automatically if the command still applies. No command is repeated. If the device was unavailable at the start, or the warning remains, verify Window detection manually.
 
 An E1 already reporting **off** at upgrade stays off. The integration does not infer a previous value from missing data or transfer it to a replacement. A manual change through Home Assistant or an explicit new rule takes precedence. Removal does not turn on child lock, valve detection or the built-in Schedule.
 
@@ -370,7 +372,7 @@ If you leave the room disabled, check that each E1 uses `internal` or has anothe
 
 ## Upgrades
 
-**Testing beta.8.** Back up Home Assistant and check the current switches on each E1 before updating. In HACS, open **Aqara E1 → Redownload** and choose **v0.5.12-beta.8** if offered. For manual testing, extract the installation ZIP attached to the [pre-release](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.12-beta.8) into your configuration directory. Restart Home Assistant, refresh the dashboard or reopen the app, then review the five sections in each existing room. Check the reported settings before relying on recovery, particularly [Window detection](#protection-and-recovery) if external contacts were already configured. To roll back the configuration and software together, restore the backup.
+**Testing beta.9.** Back up Home Assistant and check the current switches on each E1 before updating. In HACS, open **Aqara E1 → Redownload** and choose **v0.5.12-beta.9** if offered. For manual testing, extract the installation ZIP attached to the [pre-release](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.12-beta.9) into your configuration directory. Restart Home Assistant, refresh the dashboard or reopen the app, then review the five sections in each existing room. Check the reported settings before relying on recovery, particularly [Window detection](#protection-and-recovery) if external contacts were already configured. To roll back the configuration and software together, restore the backup.
 
 **Stable installation.** To upgrade from **0.1.0–0.5.10** to **0.5.11**, use the method that manages your current installation.
 

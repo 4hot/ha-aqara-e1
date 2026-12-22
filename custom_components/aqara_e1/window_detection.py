@@ -5,21 +5,26 @@ from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
 
 from homeassistant.components import mqtt, persistent_notification
+from homeassistant.const import EVENT_CALL_SERVICE, EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import Context, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
-from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.translation import async_get_translations
 from homeassistant.util import dt as dt_util
+from homeassistant.util.hass_dict import HassKey
 
 from .const import CONF_WINDOWS, DOMAIN
 from .discovery import mqtt_sibling
 from .protection import CONF_PROTECTION, member_policy, protection_options
 
 FIELD = "window_detection"
-_CONFIRM_SECONDS = 5
+_SEND_SECONDS = 5
+_CONFIRM_SECONDS = 15
+_LATE_SECONDS = 60
+_PENDING = HassKey[dict[str, Callable[[], None]]](f"{DOMAIN}.detector_returns")
 
 
 def _store(hass: HomeAssistant, key: str) -> Store:
@@ -66,6 +71,14 @@ def automatic(options: Mapping, uid: str | None) -> bool:
     )
 
 
+def controls_detector(options: Mapping, uid: str | None) -> bool:
+    """An explicit rule or active contact automation supersedes a return."""
+    if not protection_options(options)["enabled"]:
+        return False
+    policy = member_policy(options, uid)[FIELD]
+    return bool(options.get(CONF_WINDOWS)) if policy == "auto" else policy != "ignore"
+
+
 class WindowOverride:
     """Only an observed ON → our OFF command → fresh OFF report grants ownership."""
 
@@ -74,6 +87,10 @@ class WindowOverride:
         self.key = key
         self.uid = uid
         self.active = automatic(entry.options, uid)
+        if controls_detector(entry.options, uid):
+            # A new policy can supersede an in-flight return without sending
+            # any command, for example when the switch is already OFF.
+            _cancel_return(hass, key)
         self._legacy = CONF_PROTECTION not in entry.options
         self._store = _store(hass, key)
         self._saved = self._record = None
@@ -147,6 +164,105 @@ class WindowOverride:
                     )
 
 
+def _cancel_return(hass: HomeAssistant, key: str) -> None:
+    if previous := hass.data.get(_PENDING, {}).get(f"detector_recovery_{key}"):
+        previous()
+
+
+def _warn(hass: HomeAssistant, issue: str, climate: str) -> None:
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        issue,
+        is_fixable=False,
+        is_persistent=True,
+        severity=ir.IssueSeverity.WARNING,
+        translation_key="detector_recovery",
+        translation_placeholders={"climate": climate},
+    )
+
+
+def _watch_return(
+    hass: HomeAssistant,
+    issue: str,
+    climate: str,
+    name: str,
+    device: str,
+    context: Context,
+    valid: Callable[[], bool],
+) -> Callable[[], None]:
+    """Observe one command beyond room reload. Never retry a device write."""
+    pending = hass.data.setdefault(_PENDING, {})
+    registry = ir.async_get(hass)
+    expected = registry.async_get_issue(DOMAIN, issue)
+    cancel: list[Callable[[], None]] = []
+
+    @callback
+    def stop(*_) -> None:
+        if pending.get(issue) is stop:
+            del pending[issue]
+        while cancel:
+            cancel.pop()()
+
+    @callback
+    def check(event=None) -> bool:
+        if pending.get(issue) is not stop:
+            return True
+        if registry.async_get_issue(DOMAIN, issue) is not expected:
+            stop()
+            return True
+        if valid() and _live(hass, name) == "on":
+            stop()
+            ir.async_delete_issue(hass, DOMAIN, issue)
+            return True
+        return False
+
+    @callback
+    def timeout(now) -> None:
+        nonlocal expected
+        if not check():
+            _warn(hass, issue, climate)
+            expected = registry.async_get_issue(DOMAIN, issue)
+
+    @callback
+    def edited(event) -> None:
+        # A second OFF can express intent without changing the HA state.
+        if event.context.id == context.id:
+            return
+        target = event.data["service_data"]
+        for field, value in (("entity_id", name), ("device_id", device)):
+            ids = target.get(field) or ()
+            if isinstance(ids, str):
+                ids = (ids,)
+            if value in ids or "all" in ids:
+                stop()
+                return
+
+    @callback
+    def switch_command(data) -> bool:
+        return data["domain"] in ("switch", "homeassistant") and data["service"] in (
+            "turn_on",
+            "turn_off",
+            "toggle",
+        )
+
+    # Keep both deadlines relative to dispatch. No wait inside the room's
+    # unload lock, and no config-entry listener left after the grace period.
+    pending[issue] = stop
+    cancel.extend(
+        (
+            async_track_state_change_event(hass, [name], check),
+            hass.bus.async_listen(
+                EVENT_CALL_SERVICE, edited, event_filter=switch_command
+            ),
+            hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, stop),
+            async_call_later(hass, _CONFIRM_SECONDS, timeout),
+            async_call_later(hass, _CONFIRM_SECONDS + _LATE_SECONDS, stop),
+        )
+    )
+    return stop
+
+
 async def async_release_detector(
     hass: HomeAssistant,
     key: str,
@@ -161,6 +277,8 @@ async def async_release_detector(
     data = await store.async_load()
     if data is None:
         return
+    issue = f"detector_recovery_{key}"
+    _cancel_return(hass, key)
     await store.async_remove()
     persistent_notification.async_dismiss(hass, f"{DOMAIN}_detector_{key}")
     if discard or not isinstance(data, dict) or data.get("skip"):
@@ -180,37 +298,28 @@ async def async_release_detector(
             and _identity(hass, uid, name) == data
         )
 
-    changed = asyncio.Event()
-
-    @callback
-    def report(event):
-        changed.set()
-
-    issue = f"detector_recovery_{key}"
-    if valid() and _live(hass, name) == "off":
-        unsubscribe = async_track_state_change_event(hass, [name], report)
-        try:
-            async with asyncio.timeout(_CONFIRM_SECONDS):
-                await hass.services.async_call(
-                    "switch", "turn_on", {}, target={"entity_id": name}, blocking=True
-                )
-                while valid() and _live(hass, name) == "off":
-                    await changed.wait()
-                    changed.clear()
-        except (HomeAssistantError, TimeoutError):
-            pass
-        finally:
-            unsubscribe()
-    if valid() and _live(hass, name) == "on":
+    if not valid() or _live(hass, name) not in ("on", "off"):
+        _warn(hass, issue, climate)
+        return
+    if _live(hass, name) == "on":
         ir.async_delete_issue(hass, DOMAIN, issue)
         return
-    ir.async_create_issue(
-        hass,
-        DOMAIN,
-        issue,
-        is_fixable=False,
-        is_persistent=True,
-        severity=ir.IssueSeverity.WARNING,
-        translation_key="detector_recovery",
-        translation_placeholders={"climate": climate},
-    )
+
+    context = Context()
+    stop = _watch_return(hass, issue, climate, name, data["device"], context, valid)
+    try:
+        async with asyncio.timeout(_SEND_SECONDS):
+            await hass.services.async_call(
+                "switch",
+                "turn_on",
+                {},
+                target={"entity_id": name},
+                blocking=True,
+                context=context,
+            )
+    except (HomeAssistantError, TimeoutError):
+        # A timed-out service may already have published to MQTT.
+        pass
+    except BaseException:
+        stop()
+        raise

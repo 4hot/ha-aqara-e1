@@ -37,7 +37,6 @@ from .const import (
 )
 from .discovery import ValveIdentity, bind_inputs, trusted_input
 from .panel import async_setup_panel
-from .protection import member_policy, protection_options
 from .recovery import ValveRecovery, recovery_store
 from .removal import async_clear_disabled_issue, async_disable_room, async_release
 from .schedule import (
@@ -51,7 +50,7 @@ from .schedule import (
 )
 from .sync import RoomSync
 from .temperature import RoomTemperature, TemperatureFeed
-from .window_detection import FIELD, async_release_detector, automatic
+from .window_detection import async_release_detector, automatic, controls_detector
 from .windows import Ventilation
 
 _LOGGER = logging.getLogger(__name__)
@@ -454,16 +453,29 @@ class Room:
                     or automatic(options, uid)
                 ):
                     return
+
                 # The room still owns this thermostat, but no longer overrides
                 # its detector. An explicit new rule supersedes the old baseline.
+                def still_owned() -> bool:
+                    # An unrelated schedule edit replaces the options object.
+                    entry = self.hass.config_entries.async_get_entry(
+                        self._entry.entry_id
+                    )
+                    return (
+                        entry is self._entry
+                        and entry.disabled_by is None
+                        and valve.identity.matches()
+                        and not controls_detector(entry.options, uid)
+                        and any(key == valve.key for key, _ in _members(entry))
+                    )
+
                 await async_release_detector(
                     self.hass,
                     valve.key,
                     uid,
                     valve.windows.climate,
-                    lambda: valve.identity.matches() and self._entry.options is options,
-                    discard=protection_options(options)["enabled"]
-                    and member_policy(options, uid)[FIELD] not in ("auto", "ignore"),
+                    still_owned,
+                    discard=controls_detector(options, uid),
                 )
 
         await asyncio.gather(*(finish(v) for v in self.controllers.values()))
