@@ -8,13 +8,11 @@ from math import isfinite
 
 from homeassistant.components import mqtt
 from homeassistant.config_entries import ConfigEntry, ConfigEntryDisabler
-from homeassistant.const import UnitOfTemperature
 from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_track_state_change_event
-from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .const import (
     CONF_CLIMATE,
@@ -73,13 +71,7 @@ def _scheduled(hass: HomeAssistant, record: TemporaryTarget, current: State) -> 
     """A later dial edit takes precedence over an old manual baseline."""
     if record.overridden or not isinstance(record.period, str):
         return False
-    # The persisted period includes the requested Celsius value even if the
-    # plan has since changed or the interval ended while HA was offline.
-    value = float(record.period.rsplit("-", 1)[-1])
-    convert = TemperatureConverter.converter_factory(
-        UnitOfTemperature.CELSIUS, hass.config.units.temperature_unit
-    )
-    return manual_target(current) == round(convert(value), 1)
+    return manual_target(current) == record.scheduled_value(hass)
 
 
 async def _handoff(
@@ -172,8 +164,10 @@ async def _handoff(
                 and current.attributes.get("temperature") == target
             )
 
-        if saved and saved.deferred and (
-            not saved.pause_confirmed or not saved.matches_pause(state)
+        if (
+            saved
+            and saved.deferred
+            and (not saved.pause_confirmed or not saved.matches_pause(state))
         ):
             return False
         if restored():

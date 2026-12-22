@@ -30,7 +30,7 @@ jobs:
           python -m zipfile -e dist/aqara-e1-*.zip .install-test
           cp -R pyproject.toml tests .install-test/
           cd .install-test
-          python -m pytest -q
+          python -m pytest -v --no-header
 
   verify:
     needs: compatibility
@@ -56,7 +56,7 @@ jobs:
         run: |
           python -m pip install -r requirements-test.txt
           cd .install-test
-          python -m pytest -q
+          python -m pytest -v --no-header
       - name: Test thermostat cards, editor and documentation in Chromium
         run: |
           npm ci --prefix browser_tests --ignore-scripts --no-audit --no-fund

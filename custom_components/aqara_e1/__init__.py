@@ -26,7 +26,9 @@ from homeassistant.util import dt as dt_util
 from .const import (
     CONF_CLIMATE,
     CONF_EXTRA_THERMOSTATS,
+    CONF_NUMBER,
     CONF_SCHEDULE,
+    CONF_SELECT,
     CONF_TEMPERATURES,
     CONF_UNIQUE_ID,
     CONF_WINDOWS,
@@ -253,6 +255,7 @@ class Room:
             )
             if entity_id
         }
+        self._renamed_controls: set[str] = set()
         self._cancel_deadline: Callable[[], None] | None = None
         self._wake_at: datetime | None = None
         self.stopped = False
@@ -345,6 +348,11 @@ class Room:
     async def async_start(self) -> None:
         """Load each snapshot before taking an initial reading of all room inputs."""
         valves = self.controllers.values()
+        # A rename may arrive while the snapshots are being loaded.
+        watch = [*self._by_control, *self.temperature.sources, *self._contacts]
+        self._entry.async_on_unload(
+            async_track_entity_registry_updated_event(self.hass, watch, self._renamed)
+        )
         await asyncio.gather(
             *(
                 load()
@@ -356,13 +364,11 @@ class Room:
         self.temperature.start(self.hass, dt_util.utcnow())
         for valve in valves:
             valve.windows.start()
-        watch = [*self._by_control, *self.temperature.sources, *self._contacts]
         for unsubscribe in (
             async_track_state_change_event(self.hass, watch, self._changed),
             async_track_state_report_event(
                 self.hass, [valve.feed.select for valve in valves], self._reported
             ),
-            async_track_entity_registry_updated_event(self.hass, watch, self._renamed),
             async_track_time_interval(self.hass, self._wake, timedelta(minutes=1)),
             mqtt.async_subscribe_connection_status(self.hass, self._connection),
             self._stop,
@@ -410,6 +416,7 @@ class Room:
         for valve in self.controllers.values():
             valve.feed.reset()
             valve.windows.reset_attempts()
+            valve.schedule.interrupted()
         self._wake()
 
     @callback
@@ -418,35 +425,37 @@ class Room:
         if self.stopped:
             return
         new = event.data["entity_id"]
-        if not (old := event.data.get("old_entity_id")):
-            if (valve := self._by_control.get(new)) and valve.verify_identity(self):
+        old = event.data.get("old_entity_id")
+        if valve := self._by_control.get(old or new):
+            if old:
+                # HA may emit one event per entity in a device rename. Resolve
+                # the final registry once and trigger at most one room reload.
+                if not self._renamed_controls:
+                    self.hass.loop.call_soon(self._apply_renames)
+                self._renamed_controls.add(old)
+            elif valve.verify_identity(self):
                 self._dispatch(valve)
             return
-        if (valve := self._by_control.get(old)) and not valve.identity.matches(
-            old, new
-        ):
-            valve.verify_identity(self)
+        if not old:
             return
-        if old.startswith("switch."):
-            self.hass.config_entries.async_schedule_reload(self._entry.entry_id)
-            return
-
-        def renamed(controls):
-            return {
-                k: new if k != CONF_UNIQUE_ID and v == old else v
-                for k, v in controls.items()
-            }
 
         options = dict(self._entry.options)
         for key in (CONF_TEMPERATURES, CONF_WINDOWS):
             options[key] = [new if item == old else item for item in options[key]]
-        if CONF_EXTRA_THERMOSTATS in options:
-            options[CONF_EXTRA_THERMOSTATS] = [
-                renamed(c) for c in options[CONF_EXTRA_THERMOSTATS]
-            ]
-        self.hass.config_entries.async_update_entry(
-            self._entry, data=renamed(self._entry.data), options=options
-        )
+        self.hass.config_entries.async_update_entry(self._entry, options=options)
+
+    @callback
+    def _apply_renames(self) -> None:
+        renamed, self._renamed_controls = self._renamed_controls, set()
+        if self.stopped or _recover_bindings(self.hass, self._entry):
+            return
+        # Native schedule switches are discovered dynamically at setup.
+        if any(name.startswith("switch.") for name in renamed):
+            self.hass.config_entries.async_schedule_reload(self._entry.entry_id)
+            return
+        for valve in {self._by_control[name] for name in renamed}:
+            if valve.verify_identity(self):
+                self._dispatch(valve)
 
     @callback
     def _reported(self, event) -> None:
@@ -497,6 +506,7 @@ class Room:
         deadlines = [
             self.temperature.fallback_at,
             *(v.feed.fallback_at for v in self.controllers.values()),
+            *(v.schedule.resume_at for v in self.controllers.values()),
             next_boundary(now)
             if self._entry.options.get(CONF_SCHEDULE, {}).get("enabled")
             else None,
@@ -533,6 +543,10 @@ class Room:
     @callback
     def _wake(self, now: datetime | None = None) -> None:
         if not self.stopped:
+            # Late MQTT discovery under a new ID emits no event for the old
+            # name. Recheck on the existing minute tick, not each state change.
+            if now is not None and _recover_bindings(self.hass, self._entry):
+                return
             self.sync.release_dials(dt_util.utcnow())
             for valve in self.controllers.values():
                 self._dispatch(valve)
@@ -541,12 +555,41 @@ class Room:
 type E1Entry = ConfigEntry[Room]
 
 
+@callback
+def _recover_bindings(hass: HomeAssistant, entry: E1Entry) -> bool:
+    """Persist all verified renames together, retaining room settings and UIDs."""
+    members = [
+        ValveIdentity(
+            hass, controls, controls.get(CONF_UNIQUE_ID, entry.unique_id)
+        ).resolved()
+        for _, controls in _members(entry)
+    ]
+    # A missing peer may still own a saved name. Never collapse controllers
+    # or route state events to the wrong member while discovery is incomplete.
+    if any(
+        len({member[key] for member in members}) != len(members)
+        for key in (CONF_CLIMATE, CONF_SELECT, CONF_NUMBER)
+    ):
+        return False
+    primary, *extras = members
+    if primary == entry.data and extras == entry.options.get(
+        CONF_EXTRA_THERMOSTATS, []
+    ):
+        return False
+    options = dict(entry.options)
+    if extras:
+        options[CONF_EXTRA_THERMOSTATS] = extras
+    return hass.config_entries.async_update_entry(entry, data=primary, options=options)
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: E1Entry) -> bool:
     """Start one entry per room, including existing single-radiator entries."""
     if not await mqtt.async_wait_for_mqtt_client(hass):
         raise ConfigEntryNotReady("MQTT is not ready")
     from .config_flow import group_title
 
+    # The room may have been disabled while the MQTT entities were renamed.
+    _recover_bindings(hass, entry)
     # Upgrade legacy titles such as "t2" even if the user never reopens Options.
     # Preserve a custom room label as a prefix and track our generated suffix.
     previous = entry.data.get("member_title")
@@ -564,11 +607,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: E1Entry) -> bool:
                 entry, title=title, data={**entry.data, "member_title": group}
             )
     entry.runtime_data = Room(hass, entry)
+    entry.async_on_unload(entry.add_update_listener(_reload))
     await entry.runtime_data.async_start()
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     for valve in entry.runtime_data.controllers.values():
         async_clear_disabled_issue(hass, valve.key)
-    entry.async_on_unload(entry.add_update_listener(_reload))
     return True
 
 

@@ -133,6 +133,14 @@
         "title": "Heating schedule",
         "description": "[Open the weekly schedule editor]({url})\n\nSet the times and temperatures for each day, then save them in the editor. Outside scheduled intervals, each thermostat uses its last manual setting.",
         "submit": "Done"
+      },
+      "confirm_removal": {
+        "title": "Remove missing thermostats?",
+        "description": "Home Assistant no longer lists {thermostats}. If the connection loss is temporary, close this dialog and wait for the devices to return.\n\nRemoval cancels automatic restoration. The valves may stay off or in Away mode. Check the saved settings in **Settings → System → Repairs** before using them again.",
+        "data": {
+          "confirm": "These thermostats are permanently gone. Remove them from this room."
+        },
+        "submit": "Save changes"
       }
     },
     "error": {
@@ -148,7 +156,9 @@
       "replaced_thermostat": "Another E1 now uses a saved entity ID. Remove the old thermostat from this list, save, then reopen the settings and select the replacement."
     },
     "abort": {
-      "settings_changed": "This section changed while you were editing it. Reopen the room settings to see the latest values."
+      "settings_changed": "This section changed while you were editing it. Reopen the room settings to see the latest values.",
+      "removal_cancelled": "No changes were saved. The thermostats remain in this room.",
+      "room_not_loaded": "Enable the room and wait for it to load before removing a missing thermostat."
     }
   },
   "entity": {

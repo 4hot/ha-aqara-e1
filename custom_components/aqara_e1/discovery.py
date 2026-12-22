@@ -9,6 +9,18 @@ from homeassistant.helpers import entity_registry as er
 from .const import CONF_CLIMATE, CONF_NUMBER, CONF_SELECT
 
 
+def mqtt_control_ids(uid: str) -> dict[str, tuple[str, str]]:
+    """Derive the three MQTT registry keys from the stored climate unique ID."""
+    prefix, _, suffix = uid.partition("_climate_")
+    if not prefix or not suffix:
+        return {}
+    return {
+        CONF_CLIMATE: ("climate", uid),
+        CONF_SELECT: ("select", f"{prefix}_sensor_{suffix}"),
+        CONF_NUMBER: ("number", f"{prefix}_external_temperature_input_{suffix}"),
+    }
+
+
 class ValveIdentity:
     """Keep the saved MQTT identity independent of mutable HA entity names."""
 
@@ -16,35 +28,46 @@ class ValveIdentity:
         self, hass: HomeAssistant, controls: Mapping[str, str], uid: str | None
     ) -> None:
         self.registry = er.async_get(hass)
-        self.climate = controls[CONF_CLIMATE]
-        self.uid = uid
-        self._siblings = {
-            controls[CONF_SELECT]: ("select", "sensor"),
-            controls[CONF_NUMBER]: ("number", "external_temperature_input"),
-        }
+        self._controls = dict(controls)
+        self._ids = mqtt_control_ids(uid) if uid else {}
 
-    def matches(self, old: str | None = None, new: str | None = None) -> bool:
-        """Check the live registry, optionally validating a proposed rename."""
+    def resolved(self) -> Mapping[str, str]:
+        """Resolve the whole E1 from one registry snapshot, never by display name."""
+        controls = dict(self._controls)
+        for key, (domain, uid) in self._ids.items():
+            if name := self.registry.async_get_entity_id(domain, "mqtt", uid):
+                controls[key] = name
+        return controls if self._matches(controls) else self._controls
+
+    def matches(self) -> bool:
+        """Authorize only the IDs currently used by this controller."""
+        return self._matches(self._controls)
+
+    def _matches(self, controls: Mapping[str, str]) -> bool:
         registry = self.registry
-        climate = registry.async_get(new if old == self.climate else self.climate)
+        climate = registry.async_get(controls[CONF_CLIMATE])
         if (
-            not self.uid
+            not self._ids
             or not climate
+            or climate.domain != "climate"
             or climate.platform != "mqtt"
-            or climate.unique_id != self.uid
+            or climate.unique_id != self._ids[CONF_CLIMATE][1]
             or climate.disabled
             or not climate.device_id
         ):
             return False
-        for saved, (domain, feature) in self._siblings.items():
-            name = new if old == saved else saved
+        for key in (CONF_SELECT, CONF_NUMBER):
+            domain, uid = self._ids[key]
             # Missing input discovery must still allow the verified selector
-            # to fall back to internal. A different owner isolates this E1.
-            if (item := registry.async_get(name)) and (
+            # to fall back to internal. A moved or reused ID is not missing.
+            if not (item := registry.async_get(controls[key])):
+                if registry.async_get_entity_id(domain, "mqtt", uid):
+                    return False
+                continue
+            if (
                 item.platform != "mqtt"
                 or item.device_id != climate.device_id
-                or item.unique_id
-                != climate.unique_id.replace("_climate_", f"_{feature}_", 1)
+                or item.unique_id != uid
                 or item.domain != domain
             ):
                 return False
@@ -52,6 +75,8 @@ class ValveIdentity:
 
     def writable(self, name: str) -> bool:
         """A retained state alone never authorizes a select or number write."""
+        if name not in (self._controls[CONF_SELECT], self._controls[CONF_NUMBER]):
+            return False
         item = self.registry.async_get(name)
         return bool(item and not item.disabled and self.matches())
 

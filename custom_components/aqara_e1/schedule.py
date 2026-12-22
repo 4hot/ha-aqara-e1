@@ -22,6 +22,7 @@ from .discovery import mqtt_sibling
 _LOGGER = logging.getLogger(__name__)
 _C = UnitOfTemperature.CELSIUS
 _CONFIRM_SECONDS = 12
+_RESUME_DELAY = timedelta(seconds=5)
 
 
 def empty_schedule() -> dict:
@@ -242,6 +243,12 @@ class TemporaryTarget:
     period: str
     overridden: bool = False
 
+    def scheduled_value(self, hass: HomeAssistant) -> float:
+        """Recover the slot target even if the plan has since changed."""
+        celsius = float(self.period.rsplit("-", 1)[-1])
+        unit = hass.config.units.temperature_unit
+        return round(TemperatureConverter.converter_factory(_C, unit)(celsius), 1)
+
 
 def manual_target(state: State | None) -> float | None:
     """Respect off, away, auto, unavailable or restored states."""
@@ -268,6 +275,8 @@ class ValveSchedule:
         self._store = schedule_store(hass, key)
         self._record: TemporaryTarget | None = None
         self._persisted: TemporaryTarget | None = None
+        self._interrupted = False
+        self.resume_at: datetime | None = None
         self._expected: dict[float, datetime] = {}
         self._last_request: float | None = None
         self._retry: datetime | None = None
@@ -300,6 +309,16 @@ class ValveSchedule:
     async def async_load(self) -> None:
         if data := await self._store.async_load():
             self._record = self._persisted = TemporaryTarget(**data)
+            self.interrupted()
+
+    def interrupted(self) -> None:
+        """Check the next live target before replaying a stored manual value."""
+        self._interrupted = self.active
+        self.resume_at = None
+
+    def _finish_gap(self) -> None:
+        self._interrupted = False
+        self.resume_at = None
 
     async def _save(self) -> None:
         current = self._record
@@ -327,6 +346,7 @@ class ValveSchedule:
 
     def accept_override(self, now: datetime, value: float | None) -> None:
         """A newer manual choice supersedes the previous schedule baseline."""
+        self._finish_gap()
         slot = current_interval(self.plan, now)
         self._record = (
             TemporaryTarget(value, slot[0], True)
@@ -337,12 +357,23 @@ class ValveSchedule:
 
     def observe(self, old: State | None, new: State | None, paused: bool) -> bool:
         """Filter our own setpoints before sync. Accept a dial edit until the next slot."""
+        if (
+            not new
+            or new.state in ("unavailable", "unknown")
+            or new.attributes.get("restored")
+        ):
+            self.interrupted()
+            return False
         value = manual_target(new)
         previous = manual_target(old)
         if value is None or value == previous:
             return False
         now = dt_util.utcnow()
         self._expected = {v: t for v, t in self._expected.items() if t > now}
+        if self._interrupted:
+            # Availability can expose a cached target first. Never mirror
+            # the following correction to other E1s.
+            return True
         if self._expected.pop(value, None):
             return True
         if previous is None or paused or not self.active:
@@ -369,6 +400,33 @@ class ValveSchedule:
         unit = self.hass.config.units.temperature_unit
         return round(TemperatureConverter.converter_factory(_C, unit)(target), 1)
 
+    async def _recover_manual(self, now: datetime, current: float) -> bool:
+        """Return True while waiting for a live target or after accepting it."""
+        # Allow a fresh MQTT report to follow availability, without sleeping
+        # under the valve lock. The room wakes at this deadline.
+        if self.resume_at is None:
+            self.resume_at = now + _RESUME_DELAY
+        if now < self.resume_at:
+            return True
+        self._finish_gap()
+        record = self._record
+        if (
+            not record
+            or current == record.manual
+            or (not record.overridden and current == record.scheduled_value(self.hass))
+            or self.expects(current)
+        ):
+            return False
+        slot = current_interval(self.plan, now)
+        if slot and slot[0] != record.period:
+            # A different interval has started. Let async_target capture
+            # the recovered manual choice as the new interval's baseline.
+            self._record = None
+            return False
+        self.accept_override(now, current)
+        await self._save()
+        return True
+
     async def async_update(
         self, now: datetime, blocked, baseline: float | None = None
     ) -> None:
@@ -380,14 +438,27 @@ class ValveSchedule:
         if native is not False:
             if native and self.active:
                 # The user selected the built-in program. Do not replay an old target.
+                self._finish_gap()
                 self._record = None
                 await self._save()
             return
         state = self.hass.states.get(self.climate)
+        if state is None:
+            return
         current = manual_target(state)
         if current is None:
+            if state.state == "off" or state.attributes.get("preset_mode") in (
+                "away",
+                "auto",
+            ):
+                self._finish_gap()
             return
         plan = self.plan
+        if baseline is not None:
+            # RoomSync has already identified this as a split Away response.
+            self._finish_gap()
+        elif self._interrupted and await self._recover_manual(now, current):
+            return
         # A slot can begin while Away. Never save its frost value as manual.
         target = await self.async_target(now, current if baseline is None else baseline)
         if (

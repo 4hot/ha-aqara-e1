@@ -33,7 +33,7 @@ from .const import (
     DOMAIN,
     PANEL_PATH,
 )
-from .discovery import mqtt_sibling
+from .discovery import mqtt_control_ids, mqtt_sibling
 from .schedule import native_state
 
 _SECTIONS = {
@@ -113,11 +113,34 @@ def _controls(hass: HomeAssistant, climate: er.RegistryEntry) -> dict[str, str] 
     }
 
 
+def _lost_extras(
+    hass: HomeAssistant, entry: config_entries.ConfigEntry, selected: list[str]
+) -> tuple[str, ...]:
+    """Only complete withdrawal of MQTT discovery allows a forced removal."""
+    registry = er.async_get(hass)
+    lost = []
+    for member in entry.options.get(CONF_EXTRA_THERMOSTATS, []):
+        if member[CONF_CLIMATE] in selected:
+            continue
+        # A sleeping, disabled or renamed E1 still has registry entries. Check
+        # both the old names and the original MQTT IDs, including the siblings.
+        controls = mqtt_control_ids(member[CONF_UNIQUE_ID])
+        if controls and all(
+            not registry.async_get(member[key])
+            and not hass.states.get(member[key])
+            and not registry.async_get_entity_id(domain, "mqtt", uid)
+            for key, (domain, uid) in controls.items()
+        ):
+            lost.append(member[CONF_CLIMATE])
+    return tuple(lost)
+
+
 def _resolve(
     hass: HomeAssistant,
     thermostats: dict[str, er.RegistryEntry],
     selected: list[str],
     entry: config_entries.ConfigEntry | None = None,
+    lost: tuple[str, ...] = (),
 ) -> tuple[list[dict[str, str]], str | None]:
     """Resolve and check membership against all rooms, including their extra E1s."""
     if not selected:
@@ -155,7 +178,11 @@ def _resolve(
     requested = {d[CONF_CLIMATE]: d[CONF_UNIQUE_ID] for d in devices[1:]}
     if runtime := getattr(entry, "runtime_data", None):
         for name, controller in runtime.controllers.items():
-            if name == selected[0] or existing.get(name) in requested.values():
+            if (
+                name == selected[0]
+                or existing.get(name) in requested.values()
+                or name in lost
+            ):
                 continue
             # A quarantined valve cannot finish an active restore. Allow only an
             # explicit removal if discovery confirms a different E1 at this ID.
@@ -164,7 +191,11 @@ def _resolve(
             if (
                 name not in requested
                 and (current := thermostats.get(name))
-                and existing.get(name) != current.unique_id
+                and name in existing
+                and existing[name] != current.unique_id
+                and not er.async_get(hass).async_get_entity_id(
+                    "climate", "mqtt", existing[name]
+                )
             ):
                 continue
             if controller.windows.saved is not None:
@@ -432,6 +463,8 @@ class AqaraE1OptionsFlow(config_entries.OptionsFlow):
 
     _original: dict[str, Any]
     _offered: dict[str, str]
+    _pending: dict[str, Any]
+    _lost: tuple[str, ...]
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -450,17 +483,42 @@ class AqaraE1OptionsFlow(config_entries.OptionsFlow):
     async def async_step_thermostats(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        return self._section("thermostats", user_input)
+        return await self._section("thermostats", user_input)
+
+    async def async_step_confirm_removal(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Only explicit consent may discard a lost valve's pending restoration."""
+        if user_input is not None:
+            if not user_input["confirm"]:
+                return self.async_abort(reason="removal_cancelled")
+            return await self._section(
+                "thermostats", self._pending, confirmed=self._lost
+            )
+        return self.async_show_form(
+            step_id="confirm_removal",
+            data_schema=probatio.Schema(
+                {
+                    probatio.Required(
+                        "confirm", default=False
+                    ): selector.BooleanSelector()
+                }
+            ),
+            description_placeholders={
+                "thermostats": ", ".join(f"`{name}`" for name in self._lost)
+            },
+            last_step=True,
+        )
 
     async def async_step_temperature(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        return self._section("temperature", user_input)
+        return await self._section("temperature", user_input)
 
     async def async_step_ventilation(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        return self._section("ventilation", user_input)
+        return await self._section("ventilation", user_input)
 
     async def async_step_schedule(
         self, user_input: dict[str, Any] | None = None
@@ -476,8 +534,12 @@ class AqaraE1OptionsFlow(config_entries.OptionsFlow):
             last_step=True,
         )
 
-    def _section(
-        self, section: str, user_input: dict[str, Any] | None
+    async def _section(
+        self,
+        section: str,
+        user_input: dict[str, Any] | None,
+        *,
+        confirmed: tuple[str, ...] = (),
     ) -> ConfigFlowResult:
         entry = self.config_entry
         primary = entry.data[CONF_CLIMATE]
@@ -489,12 +551,18 @@ class AqaraE1OptionsFlow(config_entries.OptionsFlow):
                 return self.async_abort(reason="settings_changed")
             errors = _validate(self.hass, user_input)
             if section == "thermostats":
-                devices, error = _resolve(
-                    self.hass,
-                    thermostats,
-                    [primary, *user_input[CONF_EXTRA_THERMOSTATS]],
-                    entry,
-                )
+                selected = [primary, *user_input[CONF_EXTRA_THERMOSTATS]]
+                lost = _lost_extras(self.hass, entry, selected)
+                if confirmed and lost != confirmed:
+                    return self.async_abort(reason="settings_changed")
+                # The loaded room releases each dropped member on reload and
+                # leaves a persistent Repair with the saved heating settings.
+                if lost and (
+                    entry.state is not config_entries.ConfigEntryState.LOADED
+                    or not all(name in entry.runtime_data.controllers for name in lost)
+                ):
+                    return self.async_abort(reason="room_not_loaded")
+                devices, error = _resolve(self.hass, thermostats, selected, entry, lost)
                 if error:
                     errors[CONF_EXTRA_THERMOSTATS] = error
                 elif any(
@@ -503,6 +571,10 @@ class AqaraE1OptionsFlow(config_entries.OptionsFlow):
                 ):
                     # A new selection also needs to match the valve the user saw.
                     return self.async_abort(reason="settings_changed")
+                elif lost and not confirmed:
+                    self._pending = user_input
+                    self._lost = lost
+                    return await self.async_step_confirm_removal()
                 else:
                     user_input[CONF_EXTRA_THERMOSTATS] = devices[1:]
             if not errors:
