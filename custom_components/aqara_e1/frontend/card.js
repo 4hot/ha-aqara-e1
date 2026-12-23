@@ -417,7 +417,12 @@ function aqaraState(hass, config, previous) {
   const target = mode ? numberValue(attributes.temperature) : null;
   const min = numberValue(attributes.min_temp);
   const max = numberValue(attributes.max_temp);
-  const step = numberValue(attributes.target_temp_step) ?? (controlUnit === '°F' ? 1 : 0.5);
+  // HA converts the E1's limits and target to °F, but MQTT's temp_step
+  // still describes native °C. Leave custom ranges and explicit steps alone.
+  const reportedStep = numberValue(attributes.target_temp_step);
+  const e1Fahrenheit = controlUnit === '°F' && min === 41 && max === 86 &&
+    (reportedStep === 0.5 || reportedStep === null);
+  const step = e1Fahrenheit ? 0.9 : reportedStep ?? (controlUnit === '°F' ? 1 : 0.5);
   const control =
     mode === 'heat' &&
     target !== null &&
@@ -426,7 +431,7 @@ function aqaraState(hass, config, previous) {
     max > min &&
     step > 0 &&
     (attributes.supported_features == null || (attributes.supported_features & 1) !== 0)
-      ? { entity: climate, target, min, max, step, unit: controlUnit }
+      ? { entity: climate, target, min, max, step, unit: controlUnit, e1Fahrenheit }
       : null;
   return {
     climate,
@@ -482,7 +487,20 @@ function temperatureUnit(hass, entity) {
 function sameTemperatureControl(previous, current) {
   // A new setpoint is a report. A new scale invalidates any value from the old dial.
   return current && previous.entity === current.entity && previous.unit === current.unit &&
-    previous.min === current.min && previous.max === current.max && previous.step === current.step;
+    previous.min === current.min && previous.max === current.max && previous.step === current.step &&
+    previous.e1Fahrenheit === current.e1Fahrenheit;
+}
+
+function matchesTemperature(control, requested) {
+  if (!control) return false;
+  const reported = control.target;
+  if (reported === requested) return true;
+  if (!control.e1Fahrenheit) return false;
+  // HA can display whole or half °F. Exact ties round to the even integer
+  // (72.5 → 72). A tenth-degree request never falls on a quarter degree.
+  if (!Number.isInteger(reported)) return reported === Math.round(requested * 2) / 2;
+  const distance = Math.abs(reported - requested);
+  return distance < 0.5 || (distance === 0.5 && reported % 2 === 0);
 }
 
 function stepTarget(control, value, steps) {
@@ -1278,6 +1296,7 @@ class AqaraE1Card extends HTMLElement {
   _resetTarget() {
     this._cancelTurn();
     this._clearPending();
+    this._roundedTarget = undefined;
     this._clearPendingMode();
     for (const field of this._switches.keys()) this._clearSwitch(field);
     this._resetIcons();
@@ -1779,6 +1798,7 @@ class AqaraE1Card extends HTMLElement {
     this._face.hidden = !this._state;
     if (!this._state) {
       this._cancelTurn();
+      this._roundedTarget = undefined;
       // Keep the last submitted step and its original deadline across a room
       // reload only when _owner can identify the returning physical valve.
       if (!this._owner?.valve) this._clearPending();
@@ -1799,6 +1819,8 @@ class AqaraE1Card extends HTMLElement {
     }
     const control = this._temperatureControl;
     if (this._drag && !sameTemperatureControl(this._drag.control, control)) this._cancelTurn();
+    if (this._roundedTarget && (!sameTemperatureControl(this._roundedTarget.control, control) ||
+        this._roundedTarget.control.target !== control.target)) this._roundedTarget = undefined;
     const pending = this._pending;
     if (pending) {
       if (!sameTemperatureControl(pending.control, control)) this._clearPending();
@@ -1808,8 +1830,14 @@ class AqaraE1Card extends HTMLElement {
         pending.reported = control.target;
         // HA may skip intermediate steps. Match the earliest occurrence so
         // the first 23.5 in 23.5 → 24 → 23.5 cannot confirm the correction.
-        const index = pending.expected?.indexOf(control.target) ?? -1;
+        const index = pending.expected?.findIndex(value => matchesTemperature(control, value)) ?? -1;
         if (index >= 0) {
+          // A report of 72 °F can mean 71.6 or 72.5. Keep the matching
+          // command as the next step's origin until this valve's target changes.
+          const value = pending.expected[index];
+          if (control.e1Fahrenheit && value !== stepTarget(control, control.target, 0)) {
+            this._roundedTarget = { control, value };
+          }
           pending.expected.splice(0, index + 1);
           if (!pending.expected.length) this._clearPending();
         }
@@ -1977,6 +2005,12 @@ class AqaraE1Card extends HTMLElement {
     }
   }
 
+  _stepBase(control) {
+    // A turn out and back to a rounded target must not send a correction.
+    return this._pending?.value ?? this._roundedTarget?.value ??
+      (control.e1Fahrenheit ? stepTarget(control, control.target, 0) : control.target);
+  }
+
   _startTurn(event) {
     const control = this._temperatureControl;
     if (
@@ -1991,7 +2025,7 @@ class AqaraE1Card extends HTMLElement {
     const { left, top, width, height } = this._ring.getBoundingClientRect();
     const x = left + width / 2,
       y = top + height / 2;
-    const base = this._pending?.value ?? control.target;
+    const base = this._stepBase(control);
     this._ring.setPointerCapture(event.pointerId);
     this._drag = {
       pointer: event.pointerId,
@@ -2057,7 +2091,7 @@ class AqaraE1Card extends HTMLElement {
     const steps = Object.hasOwn(increments, event.key) ? increments[event.key] : 0;
     if (!steps && event.key !== 'Home' && event.key !== 'End') return;
     event.preventDefault();
-    const value = stepTarget(control, this._pending?.value ?? control.target, steps || 0);
+    const value = stepTarget(control, this._stepBase(control), steps || 0);
     const next = event.key === 'Home' ? control.min : event.key === 'End' ? control.max : value;
     void this._commitTemperature(next);
   }
@@ -2106,7 +2140,7 @@ class AqaraE1Card extends HTMLElement {
       this._clearPending();
       // Coalesced replies may leave HA at the requested value throughout.
       // Release the wait at the original deadline, without retrying.
-      if (pending.sending || this._temperatureControl?.target !== pending.value) this._error = 'failed';
+      if (pending.sending || !matchesTemperature(this._temperatureControl, pending.value)) this._error = 'failed';
       this._render();
     }, pending.deadline - performance.now());
   }
@@ -2118,7 +2152,7 @@ class AqaraE1Card extends HTMLElement {
       return;
     }
     const target = Math.max(control.min, Math.min(control.max, value));
-    if (target === (this._pending?.value ?? control.target)) {
+    if (target === this._stepBase(control)) {
       this._render();
       return;
     }

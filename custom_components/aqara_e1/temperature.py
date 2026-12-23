@@ -12,11 +12,11 @@ from homeassistant.const import (
     ATTR_UNIT_OF_MEASUREMENT,
     CONF_UNIT_OF_MEASUREMENT,
     STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
     UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant, State
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .const import (
@@ -112,10 +112,7 @@ class PendingSelection:
     retry_at: datetime
     deadline: datetime | None
     probe_at: datetime | None
-
-    def carry_over(self) -> bool:
-        """Hold an external request through fallback, an older internal one for its retry window."""
-        return self.mode == "external" or dt_util.utcnow() < self.retry_at
+    started_unknown: bool
 
 
 class TemperatureFeed:
@@ -163,12 +160,7 @@ class TemperatureFeed:
 
     def resume_selection(self, pending: PendingSelection | None) -> None:
         """A renamed selector may inherit its request. A replacement must not."""
-        if (
-            pending
-            and pending.carry_over()
-            and self.policy == "auto"
-            and self._recipient() == pending.recipient
-        ):
+        if pending and self.policy == "auto" and self._recipient() == pending.recipient:
             self.pending = pending
             self._input_deadline = pending.deadline
             self._probe_at = pending.probe_at
@@ -179,23 +171,31 @@ class TemperatureFeed:
         """Re-send a confirmed reading, but never trust a cached pending selection."""
         self._session += 1
         self._sent_at = self._retry_write_at = None
-        if not self.pending or not self.pending.carry_over():
-            self.pending = self._probe_at = None
+        # retry_at only rate-limits a repeated command. Even after a long
+        # disconnect, an unconfirmed internal request may still take effect.
+        if not self.pending:
+            self._probe_at = None
         self.status = "disconnected"
 
-    def acknowledge(self, state: State | None) -> bool:
-        """Only a report after the command can acknowledge a pending selection."""
+    def acknowledge(self, old: State | None, state: State | None) -> None:
+        """Acknowledge a mode change, never a rename, refresh or availability replay."""
         if (
             self.pending
+            and old
+            and (
+                old.state in ("internal", "external")
+                or (old.state == STATE_UNKNOWN and self.pending.started_unknown)
+            )
+            and not old.attributes.get("restored")
+            and not old.attributes.get("assumed_state")
             and state
+            and old.state != state.state
             and state.state == self.pending.mode
             and not state.attributes.get("restored")
             and not state.attributes.get("assumed_state")
             and self._recipient() == self.pending.recipient
         ):
             self.pending = None
-            return True
-        return False
 
     async def _select_mode(self, mode: str, now: datetime) -> None:
         if not (recipient := self._recipient()):
@@ -211,8 +211,20 @@ class TemperatureFeed:
             if self._requested != mode and self._retry_write_at is None:
                 self._input_deadline = now + self.room.delay
             self.status = "selecting_external"
+        # Fresh discovery may have no mode yet. A retry or reversal must
+        # never turn a known, cached selection into a first report.
+        started_unknown = (
+            self.pending.started_unknown and self.pending.mode == mode
+            if self.pending
+            else self.hass.states.is_state(self.select, STATE_UNKNOWN)
+        )
         self.pending = PendingSelection(
-            recipient, mode, now + MIN_INTERVAL, self._input_deadline, self._probe_at
+            recipient,
+            mode,
+            now + MIN_INTERVAL,
+            self._input_deadline,
+            self._probe_at,
+            started_unknown,
         )
         session = self._session
         try:

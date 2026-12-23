@@ -36,7 +36,11 @@ class ReleaseTests(unittest.TestCase):
             (ROOT / "LICENSE").read_bytes(),
         )
         files = public_files(component)
-        for path in ("LICENSE", ".github/workflows/validate.yml"):
+        for path in (
+            "LICENSE",
+            ".github/workflows/validate.yml",
+            "tests/dial-steps.json",
+        ):
             self.assertEqual(files[path], (ROOT / path).read_bytes())
         self.assertNotIn(".gitlab-ci.yml", files)
 

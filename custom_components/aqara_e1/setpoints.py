@@ -41,6 +41,42 @@ def matches_target(reported: object, requested: float) -> bool:
     return reported == round(target * 2) / 2
 
 
+def reported_target(attrs: Mapping) -> float | None:
+    """Check a live climate reading against its own scale before converting it.
+
+    A malformed 55 °C report must never be treated as a valid 55 °F edit.
+    Older Core versions lack the unit field but the E1 bounds are disjoint.
+    """
+    value = attrs.get("temperature")
+    if type(value) not in (int, float) or not (5 <= value <= 30 or 41 <= value <= 86):
+        return None
+    low, high = attrs.get("min_temp"), attrs.get("max_temp")
+    if (
+        type(low) not in (int, float)
+        or type(high) not in (int, float)
+        or not low <= value <= high
+    ):
+        return None
+    return value
+
+
+def same_target(left: object, right: object) -> bool:
+    """Compare two climate reports, including peers still using different scales.
+
+    Only the Fahrenheit report may have been rounded. Never fold two distinct
+    readings in the same display unit into the same dial position.
+    """
+    if left == right:
+        return True
+    if type(left) not in (int, float) or type(right) not in (int, float):
+        return False
+    if target_unit(left) == target_unit(right):
+        return False
+    if target_unit(left) == _F:
+        return matches_target(left, right)
+    return matches_target(right, left)
+
+
 def restored_target(value: float, to_unit: str) -> float:
     """Return a saved E1 target in the units expected by climate.set_temperature."""
     if to_unit == _F and target_unit(value) == _F:

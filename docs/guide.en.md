@@ -2,9 +2,9 @@
 
 # Aqara E1 for Home Assistant
 
-**User guide · v0.5.14-beta.2** · [MIT license](../LICENSE)
+**User guide · v0.5.14-beta.3** · [MIT license](../LICENSE)
 
-**[Testing v0.5.14-beta.2](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.14-beta.2).** Back up Home Assistant. Open **Aqara E1** in **Settings → Marketplace** on Core 2026.11 or later, or use **HACS → Aqara E1 → Redownload** on 2026.10.4–2026.10.x. Enable pre-releases and select **v0.5.14-beta.2**. If the version picker is unavailable, use the ZIP attached to the beta release. Restart Home Assistant and refresh the dashboard. The installation links below point to [stable v0.5.13](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13). To roll back, reinstall that version using the same method and restart. Restore the backup if needed.
+**[Testing v0.5.14-beta.3](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.14-beta.3).** Back up Home Assistant. Open **Aqara E1** in **Settings → Marketplace** on Core 2026.11 or later, or use **HACS → Aqara E1 → Redownload** on 2026.10.4–2026.10.x. Enable pre-releases and select **v0.5.14-beta.3**. If the version picker is unavailable, use the ZIP attached to the beta release. Restart Home Assistant and refresh the dashboard. The installation links below point to [stable v0.5.13](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13). To roll back, reinstall that version using the same method and restart. Restore the backup if needed.
 
 Control one or more [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqtt.io/devices/SRTS-A01.html) devices through Zigbee2MQTT. Create one integration entry per room. Its thermostats share temperature sensors, window contacts and a weekly heating schedule. You can also link their target temperatures, heating modes or both. The setup wizard handles this without YAML or separate automations.
 
@@ -27,7 +27,7 @@ Control one or more [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee
 
 ## Installation
 
-See [Upgrades](#upgrades) for the steps to update. [Physical tests on t1, t2 and t3](physical-tests.md#english) cover v0.5.12. Tests for v0.5.14-beta.2 use simulated MQTT reports.
+See [Upgrades](#upgrades) for the steps to update. [Physical tests on t1, t2 and t3](physical-tests.md#english) cover v0.5.12. Tests for v0.5.14-beta.3 use simulated MQTT reports.
 
 Use Home Assistant Core **2026.10.4 or later**. Set up MQTT and Zigbee2MQTT, pair each E1 and check that Home Assistant has discovered it. Enable these MQTT entities for each thermostat.
 
@@ -106,7 +106,7 @@ Open **Settings → Devices & services → Aqara E1**, choose the gear beside th
 
 **Browser Back and Forward.** Before you save, the editor asks before discarding unsaved changes when you switch between the room editor and the schedule. Cancel to keep your draft. Once you select **Save**, the request may already be on its way to Home Assistant. Wait for the result before leaving the editor. Browser navigation cannot cancel a submitted request. If you refresh the page during a save, reopen the room and check the settings.
 
-**What the editor shows in v0.5.14-beta.2.**
+**What the editor shows in v0.5.14-beta.3.**
 - A contact restored from Home Assistant's saved state has no confirmed reading yet. Wait for a live report before relying on Open or Closed.
 - An assumed Off for the built-in **Schedule** does not confirm that the device has disabled it. Check the switch on each E1 and wait for its report before enabling the room schedule. If the built-in Schedule changes while you reload the editor, check the latest warning before saving. For existing valves, saving an active room schedule turns off a confirmed active built-in program. If its state is uncertain, wait for a live report.
 - If a fresh Off arrives while the editor is loading an older On or unknown state, the editor asks Home Assistant to check again. It keeps your draft. If the warning persists, check the E1’s built-in **Schedule** in Home Assistant and wait for a confirmed state. The check itself never changes a valve setting.
@@ -236,6 +236,10 @@ The card waits up to **6 seconds** for a target confirmation. A new step becomes
 
 **If a step fails.** Start at 23 °C and press + twice. If Home Assistant accepts the request for 23.5 °C but rejects 24 °C before the first confirmation arrives, the next + can still request 24 °C. The card does not retry the rejected request by itself.
 
+<a id="fahrenheit"></a>
+
+**One dial step in °F.** On an E1 with the standard 41–86 °F range and a reported step of 0.5 or no step, one click changes the valve target by 0.5 °C (0.9 °F). If HA rounds 21 °C to 70 °F, one click up requests 70.7 °F (21.5 °C). The card respects custom ranges and explicit alternative steps. At whole-degree precision, 22 and 22.5 °C can both appear as 72 °F. The card can use its last matching request for the next step. After a reload, a rounded reading alone cannot identify the original target.
+
 **Changing units.** Switching between °C and °F during a turn cancels that gesture. The card also clears the previous target if the units, range or step change while a reply is pending. Check the new scale before turning again. This avoids applying an old number to a different scale.
 
 The room schedule stays enabled and keeps its intervals. To resume the current interval, turn heating on, select **Manual** and leave the E1's built-in **Schedule** off. Choosing a preset on the card sends no command to the built-in schedule.
@@ -339,6 +343,8 @@ In v0.5.13, saving a room or renaming an external temperature input during those
 
 Synchronization pauses as soon as a window opens and remains paused until restoration finishes. This lets each radiator return to its own settings.
 
+**Switching units with paired valves.** Home Assistant can update one E1 before its partner. The integration checks the receiving valve’s limits in the correct units and sends the target using the current HA scale. A change of scale alone does not count as a manual adjustment. This also applies when restoring a target after Away or a reset to 5 °C while off. Correcting a target while off leaves heating off.
+
 ### Returning from Away
 
 An E1 may report a temperature and a preset in separate messages. The integration remembers the target on each valve before it enters Away. It recognizes the temporary temperature using that E1's `away_preset_temperature` or its minimum temperature if the entity is unavailable.
@@ -394,6 +400,8 @@ The integration locates the associated MQTT entities by their Zigbee2MQTT identi
 **After changing units.** The **External temperature input** is a separate `number` entity. For a Zigbee2MQTT input in °C, the integration uses the current HA unit system and respects an explicit unit override on that entity. For example, a room at 20 °C should still produce 20 °C on MQTT when HA switches to °F and shows 68 °F. The 0.5 °C step for thermostat targets does not apply to room readings.
 
 **When a sensor switch is pending.** If the room sensors recover before the E1 confirms `internal`, the integration requests `external` again. The old `external` state does not confirm the new request, even after reloading the room or reconnecting MQTT. An optimistic MQTT **Sensor** selector can also show the requested mode before the valve responds. A value marked `assumed_state` cannot confirm delivery. Check for a fresh selector report from that E1 in Zigbee2MQTT. In **Automatic** mode, if confirmation never arrives, the integration requests `internal` after the fallback delay. With **Always external** selected, it keeps waiting for external confirmation.
+
+**If the selector appears stuck.** Neither a long disconnect nor a retry confirms a switch. Renaming **Sensor**, changing its icon or repeating the cached mode also leaves the request pending. HA may suppress an identical report. If you see `selector_unconfirmed`, check whether **Sensor** actually changes mode in HA and compare it with the reports from that valve in Zigbee2MQTT.
 
 On each E1 device page, **External temperature** shows the calculated room reading. Check these attributes to diagnose a single thermostat.
 

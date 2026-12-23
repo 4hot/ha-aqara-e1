@@ -1,0 +1,8 @@
+[
+  {"unit": "°F", "native": 21, "target": 70, "next": 70.7, "previous": 68.9},
+  {"unit": "°C", "native": 21, "target": 21, "next": 21.5, "previous": 20.5},
+  {"unit": "°F", "native": 22, "target": 72, "next": 72.5, "previous": 70.7},
+  {"unit": "°C", "native": 22, "target": 22, "next": 22.5, "previous": 21.5},
+  {"unit": "°F", "native": 23, "target": 73, "next": 74.3, "previous": 72.5},
+  {"unit": "°C", "native": 23, "target": 23, "next": 23.5, "previous": 22.5}
+]

@@ -17,7 +17,6 @@ from homeassistant.helpers.event import (
     async_track_entity_registry_updated_event,
     async_track_point_in_utc_time,
     async_track_state_change_event,
-    async_track_state_report_event,
     async_track_time_interval,
 )
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
@@ -469,9 +468,6 @@ class Room:
         for unsubscribe in (
             *self.sync.start(self._guard_changed, self._entry.entry_id),
             async_track_state_change_event(self.hass, watch, self._changed),
-            async_track_state_report_event(
-                self.hass, [valve.feed.select for valve in valves], self._reported
-            ),
             async_track_time_interval(self.hass, self._wake, timedelta(minutes=1)),
             mqtt.async_subscribe_connection_status(self.hass, self._connection),
             self._stop,
@@ -623,17 +619,6 @@ class Room:
                 self._dispatch(valve)
 
     @callback
-    def _reported(self, event) -> None:
-        """A rapid reversal can confirm external without changing HA's cached state."""
-        valve = self._by_control[event.data["entity_id"]]
-        if (
-            self.online()
-            and valve.verify_identity(self)
-            and valve.feed.acknowledge(event.data["new_state"])
-        ):
-            self._dispatch(valve)
-
-    @callback
     def _changed(self, event) -> None:
         if self.stopped:
             return
@@ -642,7 +627,9 @@ class Room:
             if not valve.verify_identity(self):
                 return
             if entity_id == valve.feed.select and self.online():
-                valve.feed.acknowledge(event.data.get("new_state"))
+                valve.feed.acknowledge(
+                    event.data.get("old_state"), event.data.get("new_state")
+                )
             elif entity_id == valve.windows.climate:
                 valve.recovery.availability_changed()
                 old, new = event.data.get("old_state"), event.data.get("new_state")

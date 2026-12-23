@@ -1,5 +1,6 @@
 // The browser loads the real bundled module. Only HA state and transport are simulated.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { browser } from "./browser.mjs";
 
@@ -1477,22 +1478,73 @@ describe("Commands awaiting device reports", () => {
     );
   }
 
-  async function reportUnits(page, fahrenheit) {
+  async function reportUnits(page, fahrenheit, temperature = fahrenheit ? 73 : 23) {
     const unit = fahrenheit ? "°F" : "°C";
     await page.evaluate((value) => { hass.config.unit_system.temperature = value; }, unit);
     await report(page, t2, "heat", {
       temperature_unit: unit,
-      temperature: fahrenheit ? 73 : 23,
+      temperature,
       min_temp: fahrenheit ? 41 : 5,
       max_temp: fahrenheit ? 86 : 30,
       target_temp_step: 0.5,
     });
   }
 
+  // Use the same HA readings and expected service arguments as the MQTT tests.
+  const steps = JSON.parse(readFileSync(new URL("../tests/dial-steps.json", import.meta.url), "utf8"));
+  assert.equal(steps.length, 6);
+  for (const { unit, native, target, next, previous } of steps) {
+    test(`E1 dial step from ${native} °C displayed as ${target} ${unit}`, async (t) => {
+      const { page, ring } = await linkedRing(t);
+      const fahrenheit = unit === "°F";
+      const exact = fahrenheit ? (native * 18 + 320) / 10 : native;
+      const power = page.locator(".e1-power");
+      await reportUnits(page, fahrenheit, target);
+      await ring.press("ArrowUp");
+      assert.deepEqual(await calls(page), temperatureCalls([next]));
+      // Move back through the original exact step before any reply arrives.
+      await ring.press("ArrowDown");
+      await ring.press("ArrowDown");
+      assert.deepEqual(await calls(page), temperatureCalls([next, exact, previous]));
+      // HA can skip intermediate replies and round the last one to whole °F.
+      const rounded = fahrenheit ? ({ 21: 69, 22: 71, 23: 72 })[native] : previous;
+      await report(page, t2, "heat", { temperature: rounded });
+      assert.equal(await power.getAttribute("aria-disabled"), "false");
+
+      // 72 °F after requesting 72.5 °F must return to 73.4 °F in one turn.
+      await startStep(page, ring, 1);
+      await page.mouse.up();
+      assert.deepEqual(await calls(page), temperatureCalls([next, exact, previous, exact]));
+      await report(page, t2, "heat", { temperature: target });
+      assert.equal(await power.getAttribute("aria-disabled"), "false");
+
+      // Some MQTT discovery payloads omit temp_step. A half-degree reply
+      // is also valid when HA has been configured to display that precision.
+      await report(page, t2, "heat", { target_temp_step: undefined });
+      await startStep(page, ring, -1);
+      await page.mouse.up();
+      assert.deepEqual(await calls(page), temperatureCalls([next, exact, previous, exact, previous]));
+      await report(page, t2, "heat", { temperature: Math.round(previous * 2) / 2 });
+      assert.equal(await power.getAttribute("aria-disabled"), "false");
+
+      if (fahrenheit && native === 22) {
+        await page.clock.install();
+        await report(page, t2, "heat", { temperature: 72 });
+        await ring.press("ArrowUp");
+        await report(page, t2, "heat", { current_temperature: 68 });
+        assert.equal(await power.getAttribute("aria-disabled"), "true");
+        await page.clock.fastForward(6100);
+        assert.equal(await power.getAttribute("aria-disabled"), "false");
+        assert.equal(await page.locator(".e1-error").isVisible(), false);
+        assert.deepEqual(await calls(page), temperatureCalls([next, exact, previous, exact, previous, next]));
+      }
+    });
+  }
+
   for (const startF of [false, true]) {
     for (const change of [false, true]) {
       const endF = change ? !startF : startF;
-      const first = startF ? 73.5 : 23.5;
+      const first = startF ? 74.3 : 23.5;
       test(`Unit update with pending target F=${startF} change=${change}`, async (t) => {
         const page = await openCard(t);
         const ring = page.locator(".e1-ring");
@@ -1503,7 +1555,8 @@ describe("Commands awaiting device reports", () => {
         const last = (await calls(page)).at(-1)[2].temperature;
         assert.ok(endF ? last >= 73 && last <= 76 : last >= 23 && last <= 25, "unexpected setpoint " + last);
         const base = endF ? 73 : 23;
-        assert.deepEqual(await calls(page), temperatureCalls([first, base + (change ? 0.5 : 1)]));
+        const second = endF ? (change ? 74.3 : 75.2) : (change ? 23.5 : 24);
+        assert.deepEqual(await calls(page), temperatureCalls([first, second]));
 
         // A limit or step change alone also invalidates the outstanding target.
         for (const scale of [{ min_temp: base - 10 }, { max_temp: base + 10 }, { target_temp_step: 1 }]) {
