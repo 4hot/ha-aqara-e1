@@ -36,6 +36,7 @@ from .const import (
     DOMAIN,
 )
 from .discovery import ValveIdentity, bind_inputs, trusted_input
+from .mqtt_status import mqtt_connected
 from .panel import async_setup_panel
 from .recovery import (
     ValveRecovery,
@@ -218,7 +219,7 @@ class E1Controller(DataUpdateCoordinator):
                         # Resolve the current interval before restoring, even when
                         # several scheduled transitions happened with the window open.
                         restore_target = await self.schedule.async_target(
-                            now, saved.temperature
+                            now, saved.temperature_for(self.hass)
                         )
                         if (
                             self.schedule.plan is not plan
@@ -362,7 +363,11 @@ class Room:
             trusted = self.trusted(entity_id)
             state = self.hass.states.get(entity_id) if trusted else None
             saved = valve.windows.saved
-            fallback = saved.temperature if saved and saved.preset == "manual" else None
+            fallback = (
+                saved.temperature_for(self.hass)
+                if saved and saved.preset == "manual"
+                else None
+            )
             members.append(
                 {
                     "name": state.name if state else entity_id,
@@ -450,7 +455,7 @@ class Room:
                 )
             )
             await async_keep_detector_edits(detectors, edited)
-        self.connected = mqtt.is_connected(self.hass)
+        self.connected = mqtt_connected(self.hass)
         self.temperature.start(self.hass, dt_util.utcnow())
         awaiting_close = self.sync.awaiting_close(self._entry.entry_id)
         for valve in valves:

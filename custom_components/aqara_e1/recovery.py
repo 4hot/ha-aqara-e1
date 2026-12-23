@@ -5,7 +5,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from homeassistant.components import mqtt, persistent_notification
+from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import EVENT_CALL_SERVICE
 from homeassistant.core import HomeAssistant, State, callback
@@ -27,6 +27,7 @@ from .const import (
 )
 from .discovery import mqtt_sibling
 from .guard import ValveGuard
+from .mqtt_status import mqtt_connected
 from .protection import member_policy, protection_options
 from .schedule import native_state
 from .switch_targets import async_targeted_switches, switch_command
@@ -379,7 +380,7 @@ class ValveRecovery:
         state = self.hass.states.get(self.climate)
         return bool(
             (
-                mqtt.is_connected(self.hass)
+                mqtt_connected(self.hass)
                 if observing or self._guard is None
                 else self._online()
             )

@@ -131,7 +131,7 @@ async def test_unconfirmed_keeps_recovery_details(hass, mqtt_mock, failure):
     mqtt_mock.async_publish.reset_mock()
     with (
         patch(
-            "custom_components.aqara_e1.removal.mqtt.is_connected",
+            "homeassistant.components.mqtt.is_connected",
             return_value=failure != "disconnected",
         ),
         patch("custom_components.aqara_e1.removal._CONFIRM_SECONDS", 0.1),

@@ -20,6 +20,7 @@ from .const import (
     DOMAIN,
 )
 from .discovery import trusted_input
+from .setpoints import convert_target, matches_target, within_limits
 
 
 def _reports_open(state: State | None) -> bool:
@@ -47,6 +48,10 @@ class Snapshot:
     deferred: bool = False
     pause_confirmed: bool = False
 
+    def temperature_for(self, hass: HomeAssistant) -> float:
+        """Convert only at use time so reloads never double-convert a target."""
+        return convert_target(self.temperature, hass.config.units.temperature_unit)
+
     def matches_pause(self, state: State | None) -> bool:
         """A different intervention or a restored entity never confirms ours."""
         if not state or state.attributes.get("restored"):
@@ -55,7 +60,9 @@ class Snapshot:
             return (
                 state.state == "off"
                 and state.attributes.get("preset_mode") == self.preset
-                and state.attributes.get("temperature") == self.temperature
+                and matches_target(
+                    state.attributes.get("temperature"), self.temperature
+                )
             )
         return (
             self.action == "away"
@@ -238,9 +245,7 @@ class Ventilation:
             or preset not in ("manual", "auto", "away")
             or not isinstance(temperature, (int, float))
             or not isfinite(temperature)
-            or not state.attributes.get("min_temp", -float("inf"))
-            <= temperature
-            <= state.attributes.get("max_temp", float("inf"))
+            or not within_limits(state.attributes, temperature)
             or not can_capture(state)
         ):
             return None
@@ -376,6 +381,7 @@ class Ventilation:
         if not (saved := self.saved):
             return
         deadline = self.deadline
+        unit = self.hass.config.units.temperature_unit
 
         def ready() -> bool:
             # A contact, timer or fault can change between service calls,
@@ -383,6 +389,7 @@ class Ventilation:
             return (
                 self.open is False
                 and self.deadline == deadline
+                and self.hass.config.units.temperature_unit == unit
                 and self._can_write()
                 and can_intervene()
                 and all(
@@ -396,8 +403,12 @@ class Ventilation:
             return
         mode_ok = state.state == saved.mode
         preset_ok = state.attributes.get("preset_mode") == saved.preset
-        target = saved.temperature if restore_target is None else restore_target
-        target_ok = state.attributes.get("temperature") == target
+        target = (
+            saved.temperature_for(self.hass)
+            if restore_target is None
+            else restore_target
+        )
+        target_ok = matches_target(state.attributes.get("temperature"), target)
         if mode_ok and preset_ok and target_ok:
             await self.async_finish()
             return

@@ -4,7 +4,6 @@ import asyncio
 from hashlib import sha256
 
 from homeassistant import config_entries
-from homeassistant.components import mqtt
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
@@ -32,6 +31,7 @@ from .const import (
     DOMAIN,
 )
 from .discovery import bind_inputs, input_identity, trusted_input
+from .mqtt_status import mqtt_connected
 from .protection import (
     CONF_PROTECTION,
     member_policy,
@@ -83,13 +83,6 @@ def _members(entry: ConfigEntry | None) -> dict:
 def _name(hass, entity_id):
     state = hass.states.get(entity_id)
     return state.name if state else entity_id
-
-
-def _connected(hass):
-    try:
-        return mqtt.is_connected(hass)
-    except (KeyError, AttributeError):
-        return False
 
 
 def snapshot(hass: HomeAssistant, entry: ConfigEntry | None) -> dict:
@@ -177,7 +170,7 @@ def snapshot(hass: HomeAssistant, entry: ConfigEntry | None) -> dict:
         else []
     )
     token = [entry.as_dict() if entry else "new", sorted(identities), hidden, lost]
-    connected = entry.runtime_data.connected if entry else _connected(hass)
+    connected = entry.runtime_data.connected if entry else mqtt_connected(hass)
     return {
         "entry_id": entry.entry_id if entry else "new",
         "title": entry.title if entry else "",
@@ -263,7 +256,7 @@ async def _schedule(hass, entry, devices, version):
     members = _members(entry)
     added = [d[CONF_CLIMATE] for d in devices if d[CONF_CLIMATE] not in members]
     if added and (
-        not _connected(hass)
+        not mqtt_connected(hass)
         or any(native_state(hass, name) is not False for name in added)
     ):
         raise RoomError("native_schedule")

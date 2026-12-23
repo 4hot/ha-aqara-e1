@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 from math import isfinite
 
@@ -14,10 +14,10 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
-from homeassistant.util.unit_conversion import TemperatureConverter
 
 from .const import DOMAIN
 from .discovery import mqtt_sibling
+from .setpoints import convert_target, matches_target, target_unit, within_limits
 from .switch_targets import async_targeted_switches, switch_command
 
 _LOGGER = logging.getLogger(__name__)
@@ -272,11 +272,15 @@ class TemporaryTarget:
     period: str
     overridden: bool = False
 
+    def manual_for(self, hass: HomeAssistant) -> float:
+        """Use the current service unit even after an HA unit system change."""
+        return convert_target(self.manual, hass.config.units.temperature_unit)
+
     def scheduled_value(self, hass: HomeAssistant) -> float:
         """Recover the slot target even if the plan has since changed."""
         celsius = float(self.period.rsplit("-", 1)[-1])
         unit = hass.config.units.temperature_unit
-        return round(TemperatureConverter.converter_factory(_C, unit)(celsius), 1)
+        return convert_target(celsius, unit, _C)
 
 
 def manual_target(state: State | None) -> float | None:
@@ -366,17 +370,24 @@ class ValveSchedule:
 
     def manual_celsius(self, fallback: float | None = None) -> float | None:
         """Expose a preview only. The editor cannot write a manual baseline."""
-        value = self._record.manual if self._record else fallback
+        if self._record:
+            return convert_target(self._record.manual, _C)
+        value = fallback
         if value is None:
             value = manual_target(self.hass.states.get(self.climate))
         if value is None:
             return None
-        unit = self.hass.config.units.temperature_unit
-        return round(TemperatureConverter.converter_factory(unit, _C)(value), 1)
+        return convert_target(value, _C)
+
+    def _pending_target(self, value: object, now: datetime) -> float | None:
+        for target, deadline in self._expected.items():
+            if deadline > now and matches_target(value, target):
+                return target
+        return None
 
     def expects(self, value: object) -> bool:
         """An explicit 5 °C schedule request is not an Away transition."""
-        return value in self._expected and self._expected[value] > dt_util.utcnow()
+        return self._pending_target(value, dt_util.utcnow()) is not None
 
     def accept_override(self, now: datetime, value: float | None) -> None:
         """A newer manual choice supersedes the previous schedule baseline."""
@@ -408,7 +419,14 @@ class ValveSchedule:
             # Availability can expose a cached target first. Never mirror
             # the following correction to other E1s.
             return True
-        if self._expected.pop(value, None):
+        if (target := self._pending_target(value, now)) is not None:
+            del self._expected[target]
+            return True
+        if (
+            previous is not None
+            and target_unit(value) != target_unit(previous)
+            and (matches_target(value, previous) or matches_target(previous, value))
+        ):
             return True
         if previous is None or paused or not self.active:
             return False
@@ -419,20 +437,22 @@ class ValveSchedule:
     async def async_target(self, now: datetime, manual: float) -> float:
         """Resolve the applicable target, also used to finish a ventilation cycle."""
         if native_state(self.hass, self.climate) is not False:
-            return manual
+            return convert_target(manual, self.hass.config.units.temperature_unit)
         slot = current_interval(self.plan, now)
         if not slot:
-            return self._record.manual if self._record else manual
+            if self._record:
+                return self._record.manual_for(self.hass)
+            return convert_target(manual, self.hass.config.units.temperature_unit)
         period, target = slot
-        if not self._record or self._record.period != period:
-            self._record = TemporaryTarget(
-                self._record.manual if self._record else manual, period
-            )
+        if not self._record:
+            self._record = TemporaryTarget(manual, period)
+        elif self._record.period != period:
+            self._record = replace(self._record, period=period, overridden=False)
         await self._save()
         if self._record and self._record.overridden:
-            return self._record.manual
+            return self._record.manual_for(self.hass)
         unit = self.hass.config.units.temperature_unit
-        return round(TemperatureConverter.converter_factory(_C, unit)(target), 1)
+        return convert_target(target, unit, _C)
 
     async def _recover_manual(self, now: datetime, current: float) -> bool:
         """Return True while waiting for a live target or after accepting it."""
@@ -446,8 +466,11 @@ class ValveSchedule:
         record = self._record
         if (
             not record
-            or current == record.manual
-            or (not record.overridden and current == record.scheduled_value(self.hass))
+            or matches_target(current, record.manual_for(self.hass))
+            or (
+                not record.overridden
+                and matches_target(current, record.scheduled_value(self.hass))
+            )
             or self.expects(current)
         ):
             return False
@@ -495,14 +518,22 @@ class ValveSchedule:
             return
         # A slot can begin while Away. Never save its frost value as manual.
         target = await self.async_target(now, current if baseline is None else baseline)
+        record = self._record
+        unit = self.hass.config.units.temperature_unit
+        if not matches_target(current, target):
+            # A sibling MQTT update may wake us before the climate listener
+            # processes a simultaneous dial edit. Give that edit priority.
+            await asyncio.sleep(0)
         if (
-            self.plan is not plan
+            self._record is not record
+            or self.hass.config.units.temperature_unit != unit
+            or self.plan is not plan
             or blocked()
             or state != self.hass.states.get(self.climate)
             or native_state(self.hass, self.climate) is not False
         ):
             return
-        if current == target:
+        if matches_target(current, target):
             self._retry = None
             if self.active and not current_interval(self.plan, now):
                 self._record = None
@@ -515,11 +546,7 @@ class ValveSchedule:
             and now < self._retry
         ):
             return
-        if (
-            not state.attributes.get("min_temp", -float("inf"))
-            <= target
-            <= state.attributes.get("max_temp", float("inf"))
-        ):
+        if not within_limits(state.attributes, target):
             _LOGGER.warning(
                 "Outside the allowed temperature range for %s", self.climate
             )

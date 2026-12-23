@@ -134,5 +134,7 @@ class WindowSensor(E1Sensor):
             "deadline": windows.deadline.isoformat() if windows.deadline else None,
             "saved_mode": windows.saved.mode if windows.saved else None,
             "saved_preset": windows.saved.preset if windows.saved else None,
-            "saved_temperature": windows.saved.temperature if windows.saved else None,
+            "saved_temperature": windows.saved.temperature_for(windows.hass)
+            if windows.saved
+            else None,
         }

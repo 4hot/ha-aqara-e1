@@ -7,7 +7,6 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, replace
 from math import isfinite
 
-from homeassistant.components import mqtt
 from homeassistant.config_entries import (
     ConfigEntry,
     ConfigEntryDisabler,
@@ -29,7 +28,9 @@ from .const import (
 )
 from .discovery import mqtt_sibling, trusted_input
 from .guard import ValveGuard
+from .mqtt_status import mqtt_connected
 from .schedule import TemporaryTarget, manual_target, native_state, schedule_store
+from .setpoints import matches_target, within_limits
 from .window_detection import async_release_detector, valve_owners
 from .windows import Snapshot, confirmed_closed, snapshot_store
 
@@ -115,7 +116,7 @@ def _scheduled(hass: HomeAssistant, record: TemporaryTarget, current: State) -> 
     """A later dial edit takes precedence over an old manual baseline."""
     if record.overridden or not isinstance(record.period, str):
         return False
-    return manual_target(current) == record.scheduled_value(hass)
+    return matches_target(manual_target(current), record.scheduled_value(hass))
 
 
 async def _handoff(
@@ -132,9 +133,10 @@ async def _handoff(
 ) -> bool:
     """Switch probes, then undo only a recognizable temporary intervention."""
     guard = ValveGuard(hass, climate)
+    unit = hass.config.units.temperature_unit
 
     def available() -> bool:
-        return mqtt.is_connected(hass) and _devices(hass, uid, disabling) == (
+        return mqtt_connected(hass) and _devices(hass, uid, disabling) == (
             climate,
             source,
         )
@@ -142,6 +144,7 @@ async def _handoff(
     def safe() -> bool:
         return (
             available()
+            and hass.config.units.temperature_unit == unit
             and guard.can_restore()
             and (probe := _live(hass, source)) is not None
             and probe.state == "internal"
@@ -206,11 +209,7 @@ async def _handoff(
         ):
             return False
         attrs = state.attributes
-        if (
-            not attrs.get("min_temp", -float("inf"))
-            <= target
-            <= attrs.get("max_temp", float("inf"))
-        ):
+        if not within_limits(state.attributes, target):
             return False
         preset = saved.preset if saved else "manual"
 
@@ -219,7 +218,7 @@ async def _handoff(
                 (current := _live(hass, climate))
                 and current.state == "heat"
                 and current.attributes.get("preset_mode") == preset
-                and current.attributes.get("temperature") == target
+                and matches_target(current.attributes.get("temperature"), target)
             )
 
         if (
@@ -232,9 +231,8 @@ async def _handoff(
             return True
         commands = []
         if saved and saved.action == "off" and state.state == "off":
-            if (
-                attrs.get("preset_mode") != preset
-                or attrs.get("temperature") != saved.temperature
+            if attrs.get("preset_mode") != preset or not matches_target(
+                attrs.get("temperature"), saved.temperature
             ):
                 return False
             commands.append(("set_hvac_mode", {"hvac_mode": "heat"}))
@@ -329,11 +327,12 @@ async def async_release(
     try:
         if data := await windows.async_load():
             saved = Snapshot.from_store(hass, key, data)
-            target = saved.temperature
         if data := await schedule.async_load():
             record = TemporaryTarget(**data)
-            if not saved or saved.preset == "manual":
-                target = record.manual
+        if saved:
+            target = saved.temperature_for(hass)
+        if record and (not saved or saved.preset == "manual"):
+            target = record.manual_for(hass)
         if devices := _devices(hass, uid, disabling):
             climate, source = devices
             async with asyncio.timeout(_CONFIRM_SECONDS):
@@ -383,7 +382,7 @@ async def async_release(
             # Never grant ownership to an unconfirmed pause on a second Disable.
             if saved and not saved.deferred:
                 live_pause = (
-                    mqtt.is_connected(hass)
+                    mqtt_connected(hass)
                     and _devices(hass, uid, disabling) == (climate, source)
                     and saved.matches_pause(_live(hass, climate))
                 )
