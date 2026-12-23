@@ -462,9 +462,10 @@ class Room:
         self.temperature.start(self.hass, dt_util.utcnow())
         awaiting_close = self.sync.awaiting_close(self._entry.entry_id)
         for valve in valves:
+            valve.windows.start(awaiting_close=awaiting_close)
             if (saved := pending.get(valve.key)) and valve.identity.matches():
                 valve.schedule.resume_replies(saved.schedule)
-            valve.windows.start(awaiting_close=awaiting_close)
+                valve.windows.resume_choice(valve.recovery.detector.uid, saved.choice)
             self._entry.async_on_unload(
                 valve.recovery.start(
                     self.sync.guard(valve.windows.climate),
@@ -588,7 +589,7 @@ class Room:
         for valve in self.controllers.values():
             valve.feed.reset()
             valve.recovery.availability_changed()
-            valve.windows.reset_attempts(disconnected=True)
+            valve.windows.reset_attempts(keep_choice=True)
             valve.schedule.interrupted()
         self._wake()
 
@@ -817,7 +818,10 @@ async def async_unload_entry(hass: HomeAssistant, entry: E1Entry) -> bool:
             save_confirmations(
                 hass,
                 entry.entry_id,
-                ((v.recovery, v.schedule) for v in room.controllers.values()),
+                (
+                    (v.recovery, v.schedule, v.windows)
+                    for v in room.controllers.values()
+                ),
             )
             watch_pending_unload(hass, entry, listeners, links)
     return True

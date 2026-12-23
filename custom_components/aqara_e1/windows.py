@@ -85,6 +85,16 @@ class Snapshot:
         return cls(**data)
 
 
+@dataclass(frozen=True)
+class PendingChoice:
+    """An outstanding user request, scoped to this E1 and ventilation cycle."""
+
+    uid: str
+    snapshot: Snapshot
+    target: float
+    retry_at: datetime
+
+
 def snapshot_store(hass: HomeAssistant, key: str) -> Store:
     """Use one independent, atomic HA store per radiator."""
     return Store(hass, 1, f"{DOMAIN}.{key}", atomic_writes=True)
@@ -209,7 +219,9 @@ class Ventilation:
         if opened is not None:
             self.awaiting_close = opened
         self.deadline = None
-        self.reset_attempts()
+        # Unknown → closed restarts the contact delay, not the old command.
+        # Only an observed opening begins a new ventilation cycle.
+        self.reset_attempts(keep_choice=opened is not True)
         self._skipped = False
         if opened and not self.saved:
             self.deadline = dt_util.utcnow() + self.open_delay
@@ -261,16 +273,30 @@ class Ventilation:
             self._cancel_choice()
             self._cancel_choice = None
 
-    def reset_attempts(self, *, disconnected: bool = False) -> None:
-        """Reset a cycle without reviving an obsolete target after an outage."""
+    def pending_choice(self, uid: str | None) -> PendingChoice | None:
+        """Pass only data across reload, never a listener or a command to send."""
+        if uid and self.saved and self._choice.target is not None and self._retry_at:
+            return PendingChoice(uid, self.saved, self._choice.target, self._retry_at)
+        return None
+
+    def resume_choice(self, uid: str | None, pending: PendingChoice | None) -> None:
+        """Await the same reply after reload, without extending its deadline."""
         if (
-            disconnected
-            and self.saved
-            and self.open is False
-            and self._choice.target is not None
+            not pending
+            or pending.uid != uid
+            or pending.snapshot != self.saved
+            or self.open is True
         ):
-            # Availability can return after the new target was already reported.
-            # Keep waiting for this E1, without extending the original deadline.
+            return
+        self._choice = RestoreChoice(pending.target)
+        self._cancel_choice = self._choice.watch(self.hass, self.climate)
+        self._retry_at = pending.retry_at
+        self._attempts = 1
+        self._unconfirmed = dt_util.utcnow() >= pending.retry_at
+
+    def reset_attempts(self, *, keep_choice: bool = False) -> None:
+        """An outage alone cannot authorize a retry of the previous target."""
+        if keep_choice and self.saved and self._choice.target is not None:
             return
         self._stop_choice()
         self._choice = RestoreChoice()
@@ -347,6 +373,12 @@ class Ventilation:
         """Save before changing anything. Clear only on a matching state report."""
         if self.open is None or self._skipped or self._review:
             return
+        if self._choice.target is not None:
+            # A command is not an acknowledgment. Keep the snapshot while
+            # the E1 answers, without retrying the superseded temperature.
+            if self._retry_at and now >= self._retry_at:
+                self._unconfirmed = True
+            return
         if self.deadline and now < self.deadline:
             return
         state = self.hass.states.get(self.climate)
@@ -355,7 +387,7 @@ class Ventilation:
             or state.state not in ("heat", "off")
             or state.attributes.get("restored")
         ):
-            self.reset_attempts(disconnected=True)
+            self.reset_attempts(keep_choice=True)
             return
 
         if self.open:
@@ -403,12 +435,6 @@ class Ventilation:
             return
 
         if not (saved := self.saved):
-            return
-        if self._choice.target is not None:
-            # A command is not an acknowledgment. Keep the snapshot while
-            # the E1 answers, without retrying the superseded temperature.
-            if self._retry_at and now >= self._retry_at:
-                self._unconfirmed = True
             return
         deadline = self.deadline
         unit = self.hass.config.units.temperature_unit

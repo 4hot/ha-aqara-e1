@@ -4,7 +4,7 @@
 
 [English](#english) · [Русский](#русский) · [Release notes / Что нового в v0.5.13](releases/v0.5.13.md) · [MIT](LICENSE)
 
-[v0.5.13 · Stable / Стабильная версия](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13) · [t1, t2, t3 · Physical tests / Испытания v0.5.12](docs/physical-tests.md) · [Beta](RELEASING.md#beta) · [v0.5.14-beta.10 · Pre-release / Для тестирования](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.14-beta.10)
+[v0.5.13 · Stable / Стабильная версия](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13) · [t1, t2, t3 · Physical tests / Испытания v0.5.12](docs/physical-tests.md) · [Beta](RELEASING.md#beta) · [v0.5.14-beta.11 · Pre-release / Для тестирования](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.14-beta.11)
 
 Control all the [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqtt.io/devices/SRTS-A01.html) valves in a room through Zigbee2MQTT. Use the temperature where you sit, pause heating when a window opens and set a weekly schedule.
 
@@ -25,7 +25,7 @@ Control all the [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqt
 | Different hours each day | Schedules only the intervals you choose. Outside them, each E1 returns to its last manual setting. |
 | Dashboard | Finds related entities when you select a thermostat. The card controls presets, child lock, valve detection and the room schedule. |
 
-**[Testing v0.5.14-beta.10](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.14-beta.10).** A late schedule reply or a quick change of target can briefly put linked E1s out of step. This build protects the latest choice in Home Assistant and avoids sending the old target again. It also respects a new target as heating resumes after ventilation. You can now turn off the room schedule and add a valve with its own program in one save.
+**[Testing v0.5.14-beta.11](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.14-beta.11).** If you change an E1’s target in Home Assistant as heating resumes after airing, the integration keeps your confirmed choice even if the room reloads or the window sensor briefly goes offline while the E1 is replying. This applies with or without a room schedule. [Example](docs/guide.en.md#ventilation)
 
 **New in v0.5.13.** If the window sensor goes offline after opening, the room waits for confirmed closure even after a settings reload. A reset to 5 °C during a valve fault no longer replaces the target saved for ventilation. The card handles rapid corrections and changes of temperature units.
 
@@ -87,7 +87,7 @@ Opening a window needs no confirmation. The red window and purple calendar show 
 | Разные планы на каждый день | Поддерживает заданную температуру только в выбранные часы. В остальное время каждая E1 возвращается к своей ручной настройке. |
 | Панель управления | Карточка сама находит связанные сущности. На ней можно менять режим, управлять блокировкой, проверкой клапана и графиком комнаты. |
 
-**[Тестовая версия v0.5.14-beta.10](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.14-beta.10).** Если на связанных E1 быстро сменить температуру или получить запоздалый ответ графика, интеграция учитывает последний выбор в Home Assistant. Новая уставка также имеет приоритет при возврате из проветривания. Теперь можно за одно сохранение отключить график комнаты и добавить E1 со своей программой.
+**[Тестовая версия v0.5.14-beta.11](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.14-beta.11).** Если при возврате отопления после проветривания вы задали температуру в Home Assistant, интеграция сохранит подтверждённую уставку, даже если до ответа E1 перезагрузится запись комнаты или ненадолго пропадёт связь с датчиком окна. Это работает с графиком и без него. [Пример](docs/guide.ru.md#как-работает-проветривание)
 
 **Новое в v0.5.13.** Если датчик открытого окна пропал из сети, комната ждёт подтверждения закрытия даже после перезагрузки настроек. Сброс до 5 °C при ошибке клапана больше не подменяет температуру для возврата после проветривания. Карточка учитывает быстрые поправки уставки и смену единиц температуры.
 

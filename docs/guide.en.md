@@ -2,9 +2,9 @@
 
 # Aqara E1 for Home Assistant
 
-**User guide · v0.5.14-beta.10** · [MIT license](../LICENSE)
+**User guide · v0.5.14-beta.11** · [MIT license](../LICENSE)
 
-**[Testing v0.5.14-beta.10](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.14-beta.10).** Back up Home Assistant. Open **Aqara E1** in **Settings → Marketplace** on Core 2026.11 or later, or use **HACS → Aqara E1 → Redownload** on 2026.10.4–2026.10.x. Enable pre-releases and select **v0.5.14-beta.10**. If the version picker is unavailable, use the ZIP attached to the beta release. Restart Home Assistant and refresh the dashboard. The installation links below point to [stable v0.5.13](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13). To roll back, reinstall that version using the same method and restart. Restore the backup if needed.
+**[Testing v0.5.14-beta.11](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.14-beta.11).** Back up Home Assistant. Open **Aqara E1** in **Settings → Marketplace** on Core 2026.11 or later, or use **HACS → Aqara E1 → Redownload** on 2026.10.4–2026.10.x. Enable pre-releases and select **v0.5.14-beta.11**. If the version picker is unavailable, use the ZIP attached to the beta release. Restart Home Assistant and refresh the dashboard. The installation links below point to [stable v0.5.13](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13). To roll back, reinstall that version using the same method and restart. Restore the backup if needed.
 
 Control one or more [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqtt.io/devices/SRTS-A01.html) devices through Zigbee2MQTT. Create one integration entry per room. Its thermostats share temperature sensors, window contacts and a weekly heating schedule. You can also link their target temperatures, heating modes or both. The setup wizard handles this without YAML or separate automations.
 
@@ -27,7 +27,7 @@ Control one or more [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee
 
 ## Installation
 
-See [Upgrades](#upgrades) for the steps to update. [Physical tests on t1, t2 and t3](physical-tests.md#english) cover v0.5.12. Tests for v0.5.14-beta.10 use simulated MQTT reports.
+See [Upgrades](#upgrades) for the steps to update. [Physical tests on t1, t2 and t3](physical-tests.md#english) cover v0.5.12. Tests for v0.5.14-beta.11 use simulated MQTT reports.
 
 Use Home Assistant Core **2026.10.4 or later**. Set up MQTT and Zigbee2MQTT, pair each E1 and check that Home Assistant has discovered it. Enable these MQTT entities for each thermostat.
 
@@ -114,7 +114,7 @@ Open **Settings → Devices & services → Aqara E1**, choose the gear beside th
 
 **Thermostats with the same name.** Suppose two E1s are both called Kitchen. The schedule shows their entity IDs, such as `climate.t2` and `climate.t3`, alongside the name. If one goes offline, the warning identifies which one needs attention. Distinct names stay short.
 
-**What the editor shows in v0.5.14-beta.10.**
+**What the editor shows in v0.5.14-beta.11.**
 - **Adding an E1 while turning the room schedule off.** Select the valve, clear the room schedule checkbox and save once. With the default protection policy, the new E1 can keep its own program, even if its Schedule switch has yet to report. To leave the room schedule on, first confirm that the new E1’s built-in Schedule is off.
 - A contact restored from Home Assistant's saved state has no confirmed reading yet. Wait for a live report before relying on Open or Closed.
 - An assumed Off for the built-in **Schedule** does not confirm that the device has disabled it. Check the switch on each E1 and wait for its report before enabling the room schedule. If the built-in Schedule changes while you reload the editor, check the latest warning before saving. For existing valves, saving an active room schedule turns off a confirmed active built-in program. If its state is uncertain, wait for a live report.
@@ -467,7 +467,9 @@ The E1’s distinct setpoint ranges (5–30 °C or 41–86 °F) identify the sca
 
 **Before heating resumes.** All selected contacts must confirm that they are closed. A restored or assumed Closed reading (`assumed_state`) cannot end a pause. Wait for a live reading. Check the sensor connection if no update arrives.
 
-**Changing the target as heating resumes.** Suppose the room saved 22.5 °C before airing. If you set 18 °C for this E1 in Home Assistant just as it reports Heat and the valve confirms it, the remaining restore steps keep 18 °C. This applies when the closing delay ends and when disabling or removing a room during recovery. Without a new command the usual restore rules apply. A brief loss of connectivity does not cancel the pending choice. If the E1 does not confirm it, check the valve and set the target again in Home Assistant.
+**Changing the target as heating resumes.** Suppose the E1 was set to 22.5 °C before airing. After the window closes, heating resumes and you choose 18 °C for this E1 in Home Assistant. Once the E1 confirms 18 °C, the integration skips restoring the previous 22.5 °C or the scheduled 21 °C. A confirmed choice also takes priority when you disable or remove a room during recovery. Without a new command the usual restore rules apply.
+
+**If the E1 takes time to reply.** While Home Assistant is running, the integration keeps waiting for the same E1 through a room reload or a brief loss of contact with the closed window’s sensor. For example, the sensor goes offline for a second and then reports Closed again. The confirmed 18 °C still applies after the closing delay runs again. If the window reopens, the usual ventilation rules apply. If the E1 never confirms your choice or you restart Home Assistant, check the target on the valve and set it again if needed.
 
 **If a window sensor stops reporting.** Even before the opening delay expires, an open window followed by an unknown or unavailable reading can delay recovery after Away or a valve fault. Once all contacts confirm closure, the integration checks which changes are still needed. With no window contacts configured there is no such wait.
 
