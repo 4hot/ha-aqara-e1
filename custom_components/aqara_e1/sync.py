@@ -15,7 +15,13 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.hass_dict import HassKey
 
 from .away import MINIMUM_GAP, AwayTransition
-from .const import CONF_SYNC_MODE, CONF_SYNC_TEMPERATURE, DOMAIN
+from .const import (
+    CONF_INPUT_BINDINGS,
+    CONF_SYNC_MODE,
+    CONF_SYNC_TEMPERATURE,
+    CONF_WINDOWS,
+    DOMAIN,
+)
 from .guard import GuardPause, ValveGuard
 from .schedule import (
     RESUME_DELAY,
@@ -115,6 +121,7 @@ class _Pause:
     """Protection for one known E1, without queued edits."""
 
     manual: float | None
+    repair_pending: bool
     diagnostic: GuardPause | None
     minimum_until: datetime | None
     resume_at: datetime | None
@@ -123,7 +130,17 @@ class _Pause:
 
 
 type _Identity = tuple[str, str, str]
-_PAUSES = HassKey[dict[str, dict[_Identity, _Pause]]](f"{DOMAIN}.sync_pauses")
+
+
+@dataclass(frozen=True)
+class _RoomPause:
+    """Keep window evidence separate from individual valve identities."""
+
+    awaiting_close: frozenset[tuple[str, ...]]
+    valves: dict[_Identity, _Pause]
+
+
+_PAUSES = HassKey[dict[str, _RoomPause]](f"{DOMAIN}.sync_pauses")
 
 
 def forget_pauses(hass: HomeAssistant, entry_id: str) -> None:
@@ -167,6 +184,10 @@ class RoomSync:
 
         # Capture identity before HA can rename any of the controls.
         registry = er.async_get(hass)
+        bindings = options.get(CONF_INPUT_BINDINGS, {})
+        self._contacts = frozenset(
+            tuple(bindings.get(name, (name,))) for name in options[CONF_WINDOWS]
+        )
         self._identities = {
             name: (item.id, item.unique_id, item.device_id)
             for name in members
@@ -200,7 +221,7 @@ class RoomSync:
             for reply in queue
         )
 
-    def save_pauses(self, entry_id: str) -> None:
+    def save_pauses(self, entry_id: str, *, awaiting_close: bool) -> None:
         """Transfer only active protection and unexpired confirmation filters."""
         now = dt_util.utcnow()
         pauses = {}
@@ -212,6 +233,7 @@ class RoomSync:
             confirmations = self._confirmations(name, identity)
             if (
                 diagnostic
+                or name in self._repairs
                 or (until and until > now)
                 or (resume and resume > now)
                 or offline
@@ -219,14 +241,22 @@ class RoomSync:
             ):
                 pauses[identity] = _Pause(
                     self._repairs.get(name, self._last_manual.get(name)),
+                    name in self._repairs,
                     diagnostic,
                     until,
                     resume,
                     offline,
                     confirmations,
                 )
-        if pauses:
-            self.hass.data.setdefault(_PAUSES, {})[entry_id] = pauses
+        if pauses or awaiting_close:
+            self.hass.data.setdefault(_PAUSES, {})[entry_id] = _RoomPause(
+                self._contacts if awaiting_close else frozenset(), pauses
+            )
+
+    def awaiting_close(self, entry_id: str) -> bool:
+        """Only the same contacts can inherit an unconfirmed opening."""
+        pause = self.hass.data.get(_PAUSES, {}).get(entry_id)
+        return bool(pause and self._contacts and pause.awaiting_close == self._contacts)
 
     def _discard_edits(self, name: str, *, keep_confirmations: bool = False) -> None:
         """Cancel both directions, including edits queued behind a peer lock."""
@@ -255,12 +285,12 @@ class RoomSync:
             self._members[name].preserve_manual()
             changed(name)
 
-        pauses = self.hass.data.get(_PAUSES, {}).pop(entry_id, {})
+        room = self.hass.data.get(_PAUSES, {}).pop(entry_id, None)
         now = dt_util.utcnow()
         for name, guard in self._guards.items():
             state = self.hass.states.get(name)
             self._last_manual[name] = _setpoint(state)
-            pause = pauses.get(self._identities.get(name))
+            pause = room.valves.get(self._identities.get(name)) if room else None
             diagnostic = None
             if pause:
                 # Keep the original deadline, even across repeated reloads.
@@ -285,6 +315,10 @@ class RoomSync:
                 elif pause.resume_at and pause.resume_at > now:
                     self._resume_at[name] = pause.resume_at
                 diagnostic = pause.diagnostic
+                if pause.repair_pending:
+                    # The diagnostic timer can expire before a window closes.
+                    # Re-evaluate the live valve, schedule and peers on release.
+                    self._repairs[name] = self._last_manual[name] = pause.manual
                 if diagnostic and (
                     diagnostic.faults or (diagnostic.until and diagnostic.until > now)
                 ):
@@ -307,6 +341,17 @@ class RoomSync:
     def guard(self, member: str) -> ValveGuard:
         """Share the same validated diagnostics with settings recovery."""
         return self._guards[member]
+
+    def can_capture(self, state: State) -> bool:
+        """A cleared alarm is not proof that the reset setpoint has recovered."""
+        name = state.entity_id
+        value = _value(state, "temperature")
+        return (
+            name not in self._repairs
+            or _value(state, "preset_mode") == "away"
+            or value != state.attributes.get("min_temp")
+            or self._repairs[name] == value
+        )
 
     def isolated(self, member: str) -> bool:
         return self._guards[member].blocked()
@@ -452,6 +497,16 @@ class RoomSync:
             else:
                 self._paused_minimum(source, old, new)
                 if _available(old) and _available(new):
+                    # A fresh manual target above the minimum supersedes a
+                    # pending reset. Repeated reports and attribute updates
+                    # must not turn a cached frost value into a user choice.
+                    if (
+                        (manual := _setpoint(new)) is not None
+                        and manual != new.attributes["min_temp"]
+                        and manual != _value(old, "temperature")
+                    ):
+                        self._repairs.pop(source, None)
+                        self._last_manual[source] = manual
                     # A manual edit or a self-recovery during the opening
                     # delay cancels the return just as it would when closed.
                     transition.observe(
@@ -578,11 +633,14 @@ class RoomSync:
                 continue
             local = transition.local_dial
             transition.reset()
-            if local:
-                continue
             new = self.hass.states.get(source)
-            if not self._paused() and self._trusted(source) and _available(new):
+            if not self._trusted(source) or not _available(new):
+                continue
+            # A settled local dial edit can establish a legitimate minimum
+            # before a later alarm. It must never be mirrored after a pause.
+            if source not in self._repairs:
                 self._last_manual[source] = _setpoint(new)
+            if not local and not self._paused():
                 generated = self._members[source].observe(old, new, paused=False)
                 self._mirror(source, old, new, generated, None, dial_only=True)
 

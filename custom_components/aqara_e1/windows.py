@@ -162,8 +162,11 @@ class Ventilation:
             ir.async_delete_issue(self.hass, DOMAIN, f"window_recovery_{self.key}")
             self._review = False
 
-    def start(self) -> None:
+    def start(self, *, awaiting_close: bool) -> None:
         """Observe all contacts after the room finishes loading."""
+        # A reload restarts delays. Unknown contacts preserve a known opening
+        # until every contact reports a confirmed close.
+        self.awaiting_close = awaiting_close
         self._states = {
             s: self.hass.states.get(s)
             if trusted_input(self.hass, self._bindings, s)
@@ -218,7 +221,9 @@ class Ventilation:
             return "restoring" if self._attempts else "waiting_close"
         return "idle"
 
-    def _capture(self, state: State | None) -> Snapshot | None:
+    def _capture(
+        self, state: State | None, can_capture: Callable[[State], bool]
+    ) -> Snapshot | None:
         """Never replace a missing setpoint with a guessed one."""
         if not state or state.attributes.get("restored"):
             return None
@@ -236,6 +241,7 @@ class Ventilation:
             or not state.attributes.get("min_temp", -float("inf"))
             <= temperature
             <= state.attributes.get("max_temp", float("inf"))
+            or not can_capture(state)
         ):
             return None
         return Snapshot(state.state, preset, temperature, self.action)
@@ -307,6 +313,7 @@ class Ventilation:
         now: datetime,
         restore_target: float | None,
         can_intervene: Callable[[], bool],
+        can_capture: Callable[[State], bool],
     ) -> None:
         """Save before changing anything. Clear only on a matching state report."""
         if self.open is None or self._skipped or self._review:
@@ -328,7 +335,7 @@ class Ventilation:
             if not can_intervene():
                 return
             if not self.saved:
-                snapshot = self._capture(state)
+                snapshot = self._capture(state, can_capture)
                 if snapshot is None:
                     return
                 deadline = self.deadline
@@ -345,7 +352,8 @@ class Ventilation:
                         and _reports_open(self.hass.states.get(name))
                         for name in self.contacts
                     )
-                    or self._capture(self.hass.states.get(self.climate)) != snapshot
+                    or self._capture(self.hass.states.get(self.climate), can_capture)
+                    != snapshot
                 ):
                     await self.store.async_remove()
                     return

@@ -392,6 +392,59 @@ test("room preview waits for a live contact even when the restored value is unch
   }
 });
 
+function watchDiscard(page, discard) {
+  const dialogs = [];
+  page.on("dialog", async (dialog) => {
+    dialogs.push(dialog.message());
+    if (discard) await dialog.accept();
+    else await dialog.dismiss();
+  });
+  return dialogs;
+}
+
+for (const inFlight of [false, true]) {
+  for (const leaving of [true, false]) {
+    test(`Back during save pending=${inFlight} confirm=${leaving}`, async (t) => {
+      const page = await open(t, { schedule: true });
+      const scheduleURL = page.url();
+      await page.locator("#e1-navigation button").click();
+      await page.locator("[name=sync_mode]").check();
+      const roomURL = page.url();
+      await page.evaluate(() => {
+        const send = hass.callWS;
+        const pending = new Promise((resolve) => { window.finish = resolve; });
+        hass.callWS = async (message) => {
+          if (message.type !== "aqara_e1/room/save") return send(message);
+          window.dispatched = true;
+          await pending;
+          const result = await send(message);
+          window.committed = result.settings.sync_mode;
+          return result;
+        };
+      });
+      const dialogs = watchDiscard(page, leaving);
+      if (inFlight) {
+        await page.locator("#e1-save").click();
+        await page.waitForFunction(() => window.dispatched === true);
+      }
+      await page.goBack();
+      await page.waitForURL(!inFlight && leaving ? scheduleURL : roomURL);
+      if (inFlight) assert.equal(await page.evaluate(() => editor.busy), "saving");
+      await page.evaluate(() => finish());
+      if (inFlight) {
+        await page.waitForFunction(() => window.committed === true && !editor.busy);
+        assert.deepEqual(dialogs, [], "A dispatched save cannot be discarded");
+        assert.equal(page.url(), roomURL);
+        assert.ok(await page.locator("[name=sync_mode]").isChecked());
+      } else {
+        assert.deepEqual(dialogs, ["Discard unsaved changes?"]);
+      }
+      assert.equal(await page.evaluate(() => calls.filter((m) => m.type.endsWith("/save")).length), inFlight ? 1 : 0);
+      assert.equal(await page.evaluate(() => Boolean(editor.dirty)), !inFlight && !leaving);
+    });
+  }
+}
+
 for (const forward of [false, true]) {
   for (const discard of [true, false]) {
     test(`dirty navigation forward=${forward} discard=${discard}`, async (t) => {
@@ -409,12 +462,7 @@ for (const forward of [false, true]) {
       } else {
         await syncMode.check();
       }
-      const events = [];
-      page.on("dialog", async (dialog) => {
-        events.push(dialog.message());
-        if (discard) await dialog.accept();
-        else await dialog.dismiss();
-      });
+      const events = watchDiscard(page, discard);
       if (forward) await page.goForward();
       else await page.goBack();
       const inRoom = forward === discard;

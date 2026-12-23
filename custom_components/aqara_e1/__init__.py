@@ -43,7 +43,13 @@ from .recovery import (
     save_confirmations,
     take_confirmations,
 )
-from .removal import async_clear_disabled_issue, async_disable_room, async_release
+from .removal import (
+    async_clear_disabled_issue,
+    async_disable_room,
+    async_release,
+    track_release_diagnostics,
+    watch_pending_unload,
+)
 from .schedule import (
     ValveSchedule,
     async_disable_programs,
@@ -224,7 +230,7 @@ class E1Controller(DataUpdateCoordinator):
                         return
                     if not held:
                         await self.windows.async_update(
-                            now, restore_target, can_intervene
+                            now, restore_target, can_intervene, room.sync.can_capture
                         )
                 except (HomeAssistantError, TimeoutError) as err:
                     _LOGGER.warning("Window control failed (%s)", type(err).__name__)
@@ -446,8 +452,9 @@ class Room:
             await async_keep_detector_edits(detectors, edited)
         self.connected = mqtt.is_connected(self.hass)
         self.temperature.start(self.hass, dt_util.utcnow())
+        awaiting_close = self.sync.awaiting_close(self._entry.entry_id)
         for valve in valves:
-            valve.windows.start()
+            valve.windows.start(awaiting_close=awaiting_close)
             self._entry.async_on_unload(
                 valve.recovery.start(
                     self.sync.guard(valve.windows.climate),
@@ -471,7 +478,12 @@ class Room:
     @callback
     def _stop(self) -> None:
         if not self.stopped and self._entry.disabled_by is None:
-            self.sync.save_pauses(self._entry.entry_id)
+            self.sync.save_pauses(
+                self._entry.entry_id,
+                awaiting_close=any(
+                    v.windows.awaiting_close for v in self.controllers.values()
+                ),
+            )
         self.stopped = True
         for valve in self.controllers.values():
             valve.clear_identity_issue()
@@ -795,6 +807,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: E1Entry) -> bool:
             save_confirmations(
                 hass, entry.entry_id, (v.recovery for v in room.controllers.values())
             )
+            watch_pending_unload(hass, entry, uids)
     return True
 
 
@@ -805,7 +818,10 @@ async def async_remove_entry(hass: HomeAssistant, entry: E1Entry) -> None:
     uids = {
         member.get(CONF_UNIQUE_ID, entry.unique_id) for _, member in _members(entry)
     }
-    with track_detector_edits(hass, uids) as edited:
+    with (
+        track_release_diagnostics(hass, uids),
+        track_detector_edits(hass, uids) as edited,
+    ):
         await asyncio.gather(
             *(recovery_store(hass, key).async_remove() for key, _ in _members(entry)),
             *(

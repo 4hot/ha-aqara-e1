@@ -1465,7 +1465,87 @@ describe("Commands awaiting device reports", () => {
     return targets.map((temperature) => ["climate", "set_temperature", { temperature }, { entity_id: t2 }]);
   }
 
+  async function startStep(page, ring, step) {
+    const { x, y, width, height } = await ring.boundingBox();
+    const angle = 0.4 * step;
+    await page.mouse.move(x + width / 2, y + height * 0.025);
+    await page.mouse.down();
+    await page.mouse.move(
+      x + width * (0.5 + 0.475 * Math.sin(angle)),
+      y + height * (0.5 - 0.475 * Math.cos(angle)),
+      { steps: 4 },
+    );
+  }
+
+  async function reportUnits(page, fahrenheit) {
+    const unit = fahrenheit ? "°F" : "°C";
+    await page.evaluate((value) => { hass.config.unit_system.temperature = value; }, unit);
+    await report(page, t2, "heat", {
+      temperature_unit: unit,
+      temperature: fahrenheit ? 73 : 23,
+      min_temp: fahrenheit ? 41 : 5,
+      max_temp: fahrenheit ? 86 : 30,
+      target_temp_step: 0.5,
+    });
+  }
+
+  for (const startF of [false, true]) {
+    for (const change of [false, true]) {
+      const endF = change ? !startF : startF;
+      const first = startF ? 73.5 : 23.5;
+      test(`Unit update with pending target F=${startF} change=${change}`, async (t) => {
+        const page = await openCard(t);
+        const ring = page.locator(".e1-ring");
+        await reportUnits(page, startF);
+        await ring.press("ArrowUp");
+        await reportUnits(page, endF);
+        await ring.press("ArrowUp");
+        const last = (await calls(page)).at(-1)[2].temperature;
+        assert.ok(endF ? last >= 73 && last <= 76 : last >= 23 && last <= 25, "unexpected setpoint " + last);
+        const base = endF ? 73 : 23;
+        assert.deepEqual(await calls(page), temperatureCalls([first, base + (change ? 0.5 : 1)]));
+
+        // A limit or step change alone also invalidates the outstanding target.
+        for (const scale of [{ min_temp: base - 10 }, { max_temp: base + 10 }, { target_temp_step: 1 }]) {
+          await report(page, t2, "heat", scale);
+          assert.equal(await ring.getAttribute("aria-valuenow"), String(base));
+          assert.equal(await page.locator(".e1-power").getAttribute("aria-disabled"), "false");
+          await ring.press("ArrowUp");
+          assert.equal(await ring.getAttribute("aria-valuenow"), String(base + (scale.target_temp_step ?? 0.5)));
+        }
+      });
+
+      test(`Unit update during drag F=${startF} change=${change}`, async (t) => {
+        const page = await openCard(t);
+        const ring = page.locator(".e1-ring");
+        await reportUnits(page, startF);
+        await startStep(page, ring, 1);
+        await reportUnits(page, endF);
+        assert.equal(await ring.getAttribute("data-turning"), change ? null : "");
+        await page.mouse.up();
+        assert.deepEqual(await calls(page), temperatureCalls(change ? [] : [first]));
+      });
+    }
+  }
+
   for (const direction of [1, -1]) {
+    for (const failure of [false, true]) {
+      test(`Earlier step retained on next input, rejected second step ${failure} direction ${direction}`, async (t) => {
+        const page = await openCard(t);
+        const ring = page.locator(".e1-ring");
+        const key = direction === 1 ? "ArrowUp" : "ArrowDown";
+        await ring.press(key);
+        await page.evaluate((reject) => { window.rejectService = reject; }, failure);
+        await ring.press(key);
+        assert.equal(await page.locator(".e1-error").isVisible(), failure);
+        await page.evaluate(() => { window.rejectService = false; });
+        await ring.press(key);
+        assert.deepEqual(await calls(page), temperatureCalls([
+          23 + direction * 0.5, 23 + direction, 23 + direction * (failure ? 1 : 1.5),
+        ]));
+      });
+    }
+
     for (const width of [1, 2]) {
       for (const next of [1, -1]) {
         test(`reversal ${direction} width ${width} next ${next}`, async (t) => {
@@ -1489,16 +1569,8 @@ describe("Commands awaiting device reports", () => {
         test(`ring reversal ${direction} complete ${complete} next ${next}`, async (t) => {
           const page = await openCard(t);
           const ring = page.locator(".e1-ring");
-          const { x, y, width, height } = await ring.boundingBox();
           async function turn(step) {
-            const angle = 0.4 * step;
-            await page.mouse.move(x + width / 2, y + height * 0.025);
-            await page.mouse.down();
-            await page.mouse.move(
-              x + width * (0.5 + 0.475 * Math.sin(angle)),
-              y + height * (0.5 - 0.475 * Math.cos(angle)),
-              { steps: 4 },
-            );
+            await startStep(page, ring, step);
             await page.mouse.up();
           }
           for (const step of [direction, direction, -direction]) await turn(step);

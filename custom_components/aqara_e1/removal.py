@@ -2,13 +2,17 @@
 
 import asyncio
 import logging
-from collections.abc import Iterable, Mapping
-from contextlib import ExitStack
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, replace
 from math import isfinite
 
 from homeassistant.components import mqtt
-from homeassistant.config_entries import ConfigEntry, ConfigEntryDisabler
+from homeassistant.config_entries import (
+    ConfigEntry,
+    ConfigEntryDisabler,
+    ConfigEntryState,
+)
 from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
@@ -33,11 +37,56 @@ _LOGGER = logging.getLogger(__name__)
 _CONFIRM_SECONDS = 12
 
 
-def _live(hass: HomeAssistant, name: str) -> State | None:
+def _live(
+    hass: HomeAssistant, name: str, *, allow_assumed: bool = False
+) -> State | None:
     state = hass.states.get(name)
-    if not state or state.attributes.get("restored"):
+    if (
+        not state
+        or state.attributes.get("restored")
+        or (not allow_assumed and state.attributes.get("assumed_state"))
+    ):
         return None
     return state
+
+
+@contextmanager
+def track_release_diagnostics(
+    hass: HomeAssistant, uids: Iterable[str | None]
+) -> Iterator[None]:
+    """Replace the unloaded room's guards before any removal work can yield."""
+    registry = er.async_get(hass)
+    with ExitStack() as listeners:
+        for uid in uids:
+            if uid and (
+                climate := registry.async_get_entity_id("climate", "mqtt", uid)
+            ):
+                # The per-valve probe guard checks these shared settling deadlines.
+                # No controller should be dispatched while the room is closing.
+                guard = ValveGuard(hass, climate)
+                listeners.callback(guard.start(lambda _: None))
+        yield
+
+
+@callback
+def watch_pending_unload(
+    hass: HomeAssistant, entry: ConfigEntry, uids: Iterable[str | None]
+) -> None:
+    """Cover HA's wait for pending tasks after the regular listeners stop."""
+    if entry.state is not ConfigEntryState.UNLOAD_IN_PROGRESS:
+        return
+    pending = ExitStack()
+    pending.enter_context(track_release_diagnostics(hass, uids))
+    # HA finishes unloading before starting removal. A reload or a plain
+    # unload also reaches this transition, so neither leaves a listener.
+    pending.callback(entry.async_on_state_change(pending.close))
+    if task := asyncio.current_task():
+        # A cancelled unload may never reach the next entry state.
+        def finish(_) -> None:
+            pending.close()
+
+        task.add_done_callback(finish)
+        pending.callback(task.remove_done_callback, finish)
 
 
 def _devices(
@@ -104,7 +153,9 @@ async def _handoff(
             and (not record or native_state(hass, climate) is False)
         )
 
-    if not available() or not (probe := _live(hass, source)):
+    # Even an optimistic external selection warrants requesting internal.
+    # Its local echo cannot confirm the handoff or authorize heating.
+    if not available() or not (probe := _live(hass, source, allow_assumed=True)):
         return False
     changed = asyncio.Event()
 
@@ -129,11 +180,11 @@ async def _handoff(
                 target={"entity_id": source},
                 blocking=True,
             )
-            while not ((probe := _live(hass, source)) and probe.state == "internal"):
-                if not available():
-                    return False
-                await changed.wait()
-                changed.clear()
+        while not ((probe := _live(hass, source)) and probe.state == "internal"):
+            if not available():
+                return False
+            await changed.wait()
+            changed.clear()
         if not available():
             return False
         if target is None:

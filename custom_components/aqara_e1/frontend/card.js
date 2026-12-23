@@ -479,6 +479,12 @@ function temperatureUnit(hass, entity) {
   return normalizedState(declared ?? hass.config?.unit_system?.temperature).endsWith('f') ? '°F' : '°C';
 }
 
+function sameTemperatureControl(previous, current) {
+  // A new setpoint is a report. A new scale invalidates any value from the old dial.
+  return current && previous.entity === current.entity && previous.unit === current.unit &&
+    previous.min === current.min && previous.max === current.max && previous.step === current.step;
+}
+
 function stepTarget(control, value, steps) {
   // Snap relative to HA's minimum and round away binary floating-point residue.
   const index = Math.round((value - control.min) / control.step) + steps;
@@ -1792,10 +1798,10 @@ class AqaraE1Card extends HTMLElement {
       if (entity !== this._state.climate || confirmed === value) this._clearPendingMode();
     }
     const control = this._temperatureControl;
-    if (this._drag && this._drag.control.entity !== control?.entity) this._cancelTurn();
+    if (this._drag && !sameTemperatureControl(this._drag.control, control)) this._cancelTurn();
     const pending = this._pending;
     if (pending) {
-      if (pending.entity !== control?.entity) this._clearPending();
+      if (!sameTemperatureControl(pending.control, control)) this._clearPending();
       // Reversing a step can request the very value still in HA's cache.
       // A room update or an unrelated attribute is not a setpoint report.
       else if (control.target !== pending.reported) {
@@ -2092,6 +2098,19 @@ class AqaraE1Card extends HTMLElement {
     }
   }
 
+  _trackTemperature(pending) {
+    this._clearPending();
+    this._pending = pending;
+    pending.timer = setTimeout(() => {
+      if (this._pending !== pending) return;
+      this._clearPending();
+      // Coalesced replies may leave HA at the requested value throughout.
+      // Release the wait at the original deadline, without retrying.
+      if (pending.sending || this._temperatureControl?.target !== pending.value) this._error = 'failed';
+      this._render();
+    }, pending.deadline - performance.now());
+  }
+
   async _commitTemperature(value) {
     const control = this._temperatureControl;
     if (!control || this._pending?.sending || typeof this._hass.callService !== 'function') {
@@ -2103,12 +2122,13 @@ class AqaraE1Card extends HTMLElement {
       this._render();
       return;
     }
-    const expected = this._pending ? this._pending.expected : [];
-    this._clearPending();
+    const previous = this._pending;
+    const expected = previous ? previous.expected : [];
     // A report, timeout or target change can retire this request before
     // callService resolves. Only the current request may block the dial.
     const pending = {
-      entity: control.entity,
+      control,
+      deadline: performance.now() + CONFIRMATION_TIMEOUT,
       value: target,
       reported: control.target,
       sending: true,
@@ -2116,16 +2136,8 @@ class AqaraE1Card extends HTMLElement {
       // occurrence was acknowledged. These are reports to match, never retries.
       expected: expected && expected.length < MAX_PENDING_TARGETS ? [...expected, target] : null,
     };
-    this._pending = pending;
+    this._trackTemperature(pending);
     this._error = false;
-    pending.timer = setTimeout(() => {
-      if (this._pending !== pending) return;
-      this._clearPending();
-      // Coalesced replies may leave HA at the requested value throughout.
-      // Release the wait at the original deadline, without retrying.
-      if (pending.sending || this._temperatureControl?.target !== pending.value) this._error = 'failed';
-      this._render();
-    }, CONFIRMATION_TIMEOUT);
     this._render();
     try {
       await this._hass.callService(
@@ -2137,7 +2149,16 @@ class AqaraE1Card extends HTMLElement {
       pending.sending = false;
     } catch {
       if (this._pending !== pending) return;
-      this._clearPending();
+      // Drop only the rejected step. Earlier reports may have arrived while
+      // this call was in flight. Never revive a confirmed or expired target.
+      pending.expected?.pop();
+      if (previous && pending.expected?.length !== 0 && previous.deadline > performance.now()) {
+        previous.reported = pending.reported;
+        previous.expected = pending.expected;
+        this._trackTemperature(previous);
+      } else {
+        this._clearPending();
+      }
       this._error = 'failed';
       this._render();
     }

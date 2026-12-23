@@ -2186,18 +2186,22 @@ class ScheduleEditor extends HTMLElement {
     this.updateRoute();
   }
 
+  keepEditor() {
+    // A dispatched save cannot be discarded. Keep its revision and show the result.
+    return this.busy === "saving" || (this.dirty && !window.confirm(this.t.discard));
+  }
+
   updateRoute() {
     if (!this._hass || !this.isConnected) return;
     const params = new URLSearchParams(location.search || this._route?.path?.split("?")[1]);
     const entry = params.get("entry_id");
     const isRoom = params.get("room") === "1";
     if (this.entry === entry && !!this.room === isRoom) return;
-    // Same-panel history navigation skips beforeunload. Keep the existing
-    // editor and its revision if the user declines to discard the draft.
+    // Same-panel history navigation skips beforeunload.
     if (
-      this.entry && this.dirty &&
+      this.entry &&
       this.editorURL?.pathname === location.pathname && this.editorURL.href !== location.href &&
-      !window.confirm(this.t.discard)
+      this.keepEditor()
     ) {
       history.pushState(null, "", this.editorURL);
       window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
@@ -2233,7 +2237,7 @@ class ScheduleEditor extends HTMLElement {
     this.el("back").onclick = (e) => {
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       e.preventDefault();
-      if (this.dirty && !window.confirm(this.t.discard)) return;
+      if (this.keepEditor()) return;
       this.exit();
     };
     if (this.room) this.room.mount();
