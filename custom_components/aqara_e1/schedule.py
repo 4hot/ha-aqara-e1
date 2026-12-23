@@ -17,6 +17,7 @@ from homeassistant.util import dt as dt_util
 from .const import DOMAIN
 from .discovery import mqtt_sibling
 from .setpoints import (
+    confirms_target,
     convert_target,
     matches_target,
     reported_target,
@@ -382,9 +383,27 @@ class ValveSchedule:
             return None
         return convert_target(value, _C)
 
+    def _pending(self, target: float, deadline: datetime, now: datetime) -> bool:
+        # Keep a superseded command as an echo filter only until its first
+        # retry deadline. A later manual choice must not become a new ACK.
+        if now <= deadline:
+            return True
+        # A sleeping E1 may answer after the retry became due but before
+        # the next reconciliation. Only the same active slot can still own it.
+        record = self._record
+        return bool(
+            self._retry
+            and self._last_request == target
+            and record
+            and not record.overridden
+            and (slot := current_interval(self.plan, now))
+            and record.period == slot[0]
+            and matches_target(target, slot[1])
+        )
+
     def _pending_target(self, value: object, now: datetime) -> float | None:
         for target, deadline in self._expected.items():
-            if deadline > now and matches_target(value, target):
+            if self._pending(target, deadline, now) and confirms_target(value, target):
                 return target
         return None
 
@@ -417,14 +436,17 @@ class ValveSchedule:
         if value is None or value == previous:
             return False
         now = dt_util.utcnow()
-        self._expected = {v: t for v, t in self._expected.items() if t > now}
+        self._expected = {
+            v: t for v, t in self._expected.items() if self._pending(v, t, now)
+        }
         if self._interrupted:
             # Availability can expose a cached target first. Never mirror
             # the following correction to other E1s.
             return True
         if (target := self._pending_target(value, now)) is not None:
             del self._expected[target]
-            return True
+            if new.context.user_id is None:
+                return True
         if (
             previous is not None
             and target_unit(value) != target_unit(previous)
@@ -472,7 +494,7 @@ class ValveSchedule:
             or matches_target(current, record.manual_for(self.hass))
             or (
                 not record.overridden
-                and matches_target(current, record.scheduled_value(self.hass))
+                and confirms_target(current, record.scheduled_value(self.hass))
             )
             or self.expects(current)
         ):
@@ -486,6 +508,30 @@ class ValveSchedule:
         self.accept_override(now, current)
         await self._save()
         return True
+
+    def _at_target(
+        self,
+        now: datetime,
+        current: float,
+        target: float,
+        previous: TemporaryTarget | None,
+    ) -> bool:
+        """Distinguish a rounded reply from a new command at a slot boundary."""
+        if previous is not None and not previous.overridden:
+            if previous is self._record and current_interval(self.plan, now):
+                # The active target may also have been sent by a window restore.
+                return confirms_target(current, target)
+            if (
+                type(current) is int
+                and target_unit(current) == _C
+                and (self._last_request != target or self._retry is None)
+            ):
+                # A 22 → 21.5 → 22 °C cycle can display 22 throughout.
+                # Dispatch the exact return step once even without a visible delta.
+                old = previous.scheduled_value(self.hass)
+                if old != target and confirms_target(current, old):
+                    return False
+        return matches_target(current, target)
 
     async def async_update(
         self, now: datetime, blocked, baseline: float | None = None
@@ -520,10 +566,12 @@ class ValveSchedule:
         elif self._interrupted and await self._recover_manual(now, current):
             return
         # A slot can begin while Away. Never save its frost value as manual.
+        previous = self._record
         target = await self.async_target(now, current if baseline is None else baseline)
         record = self._record
         unit = self.hass.config.units.temperature_unit
-        if not matches_target(current, target):
+        matches = self._at_target(now, current, target, previous)
+        if not matches:
             # A sibling MQTT update may wake us before the climate listener
             # processes a simultaneous dial edit. Give that edit priority.
             await asyncio.sleep(0)
@@ -536,7 +584,7 @@ class ValveSchedule:
             or native_state(self.hass, self.climate) is not False
         ):
             return
-        if matches_target(current, target):
+        if matches:
             self._retry = None
             if self.active and not current_interval(self.plan, now):
                 self._record = None
@@ -556,7 +604,7 @@ class ValveSchedule:
             return
         self._last_request = target
         self._retry = now + timedelta(minutes=1)
-        self._expected[target] = now + timedelta(seconds=45)
+        self._expected[target] = self._retry
         await self.hass.services.async_call(
             "climate",
             "set_temperature",

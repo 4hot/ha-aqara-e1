@@ -1541,6 +1541,45 @@ describe("Commands awaiting device reports", () => {
     });
   }
 
+  for (const [target, key, language, warning] of [
+    [4, "ArrowDown", "en", "Target outside the allowed range. Wait for a new reading."],
+    [31, "ArrowUp", "ru", "Заданная температура вне диапазона. Дождитесь нового показания."],
+    [41, "ArrowUp", "uk", "Задана температура поза діапазоном. Зачекайте на нове показання."],
+    [55, "ArrowUp", "en", "Target outside the allowed range. Wait for a new reading."],
+  ]) {
+    test("Invalid target on dial " + target + " °C " + key, async (t) => {
+      const page = await openCard(t, { language });
+      const ring = page.locator(".e1-ring");
+      const glass = page.locator(".e1-glass");
+      await startStep(page, ring, 1);
+      assert.equal(await ring.getAttribute("data-turning"), "");
+      await report(page, t2, "heat", { temperature_unit: "°C", temperature: target, min_temp: 5, max_temp: 30 });
+      await page.mouse.up();
+      assert.equal(await ring.getAttribute("data-turning"), null);
+      assert.equal(await ring.getAttribute("aria-disabled"), "true");
+      assert.equal(await ring.getAttribute("aria-valuenow"), null);
+      assert.equal(await page.locator(".e1-power").getAttribute("aria-disabled"), "false");
+      await ring.press(key);
+      await startStep(page, ring, -1);
+      await page.mouse.up();
+      await glass.click();
+      assert.equal(await page.locator("#setpoint-value").innerText(), warning);
+      await glass.click();
+      assert.deepEqual(await calls(page), []);
+
+      // The boundary itself remains valid, and recovery never replays input.
+      const limit = key === "ArrowDown" ? 5 : 30;
+      await report(page, t2, "heat", { temperature: limit });
+      assert.equal(await ring.getAttribute("aria-disabled"), "false");
+      assert.equal(await ring.getAttribute("aria-valuenow"), String(limit));
+      await ring.press(key);
+      await report(page, t2, "heat", { temperature: 21 });
+      assert.deepEqual(await calls(page), []);
+      await ring.press("ArrowUp");
+      assert.deepEqual(await calls(page), temperatureCalls([21.5]));
+    });
+  }
+
   for (const from of ["°C", "°F"]) {
     for (const explicit of [true, false]) {
       for (const pending of [true, false]) {

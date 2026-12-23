@@ -704,3 +704,66 @@ for (const during of [false, true]) {
     });
   }
 }
+
+for (const action of ["save", "reload", "confirm"]) {
+  test("Priority drag during " + action, async (t) => {
+    const hidden = ["sensor.lost"];
+    const page = await open(t, {
+      step: 1,
+      override: action === "confirm" ? { hidden } : {},
+      error: action === "confirm" ? { code: "confirm_removal", entities: hidden } : undefined,
+    });
+    const result = page.locator(".room-form .apart output").first();
+    const priority = page.locator('[data-group="temperature_mode"] button').last();
+    const handle = page.locator(".drag").first();
+    const destination = page.locator(".room-item").last();
+    const submit = page.locator(action === "reload" ? "#e1-reload" : "#e1-save");
+    await priority.click();
+    assert.equal(await result.innerText(), "20 °C");
+    await page.evaluate(() => {
+      const send = hass.callWS;
+      window.gates = [];
+      hass.callWS = async (message) => {
+        await new Promise((resolve) => gates.push(resolve));
+        return send(message);
+      };
+    });
+    page.on("dialog", (dialog) => dialog.accept());
+
+    // A keyboard activation can overlap a pointer already dragging a row.
+    const start = await handle.boundingBox();
+    const end = await destination.boundingBox();
+    await page.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(end.x + end.width / 2, end.y + end.height / 2, { steps: 4 });
+    assert.ok(await destination.evaluate((el) => el.classList.contains("target")));
+    await submit.press("Enter");
+    await page.mouse.up();
+
+    const count = action === "confirm" ? 2 : 1;
+    for (let i = 0; i < count; i++) {
+      await page.waitForFunction((n) => gates.length === n, i + 1);
+      assert.ok(await page.locator(".room-form").evaluate((n) => n.disabled));
+      assert.equal(await page.locator(".room-item.target").count(), 0);
+      await handle.dragTo(destination);
+      assert.equal(await result.innerText(), "20 °C");
+      assert.deepEqual(await page.evaluate(() => editor.room.settings.temperature_sensors), sensors);
+      await page.evaluate((index) => gates[index](), i);
+    }
+    await page.waitForFunction(() => !editor.busy);
+    const sent = await page.evaluate(() => calls.slice(1));
+    assert.equal(sent.length, count);
+    assert.equal(await result.innerText(), action === "reload" ? "22 °C" : "20 °C");
+    if (action === "reload") {
+      assert.equal(sent[0].type, "aqara_e1/room/get");
+      await priority.click();
+    } else {
+      assert.equal(sent[0].type, "aqara_e1/room/save");
+      assert.deepEqual(sent[0].settings.temperature_sensors, sensors);
+      if (action === "confirm") assert.deepEqual(sent[1], { ...sent[0], confirm: hidden });
+    }
+    await handle.dragTo(destination);
+    assert.equal(await result.innerText(), "24 °C");
+    assert.ok(await page.locator("#e1-save").isEnabled());
+  });
+}

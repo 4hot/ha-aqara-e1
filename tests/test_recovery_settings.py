@@ -12,7 +12,7 @@ from custom_components.aqara_e1.recovery import recovery_store
 from tests.ha import async_fire_mqtt_message
 from tests.test_calibration_safety import _button
 from tests.test_card_bindings import _register
-from tests.test_mqtt import _advance, _commands, _report, _setup_room
+from tests.test_mqtt import _advance, _commands, _report, _respond, _setup_room
 from tests.test_pair_sync import CLIMATES, TOPICS
 from tests.test_schedule_pair_gap import _plan, _start
 from tests.test_valve_faults import FAULTS
@@ -245,6 +245,7 @@ async def test_recovery_store_deleted_on_remove(hass, mqtt_mock):
     """Detaching an E1 and deleting the room each clear only their own memory."""
     async with _room(hass, mqtt_mock) as entry:
         first, second = [_controller(entry, i).key for i in (0, 1)]
+
         # A fresh reader checks the persisted record, even on HA 2026.10
         # where the storage fixture caches each reader's first snapshot.
         async def read(key):
@@ -252,7 +253,7 @@ async def test_recovery_store_deleted_on_remove(hass, mqtt_mock):
 
         for index in (0, 1):
             await _discover(hass, index, "child_lock", "on")
-            await _report(hass, "internal", topic=TOPICS[index])
+        _respond(hass, mqtt_mock, channel=TOPICS[1])
         original = await read(first)
         assert original["child_lock"] == "on"
         assert (await read(second))["child_lock"] == "on"
@@ -262,9 +263,12 @@ async def test_recovery_store_deleted_on_remove(hass, mqtt_mock):
         await hass.async_block_till_done()
         assert await read(first) == original
         assert await read(second) is None
+        assert hass.states.is_state("select.radiator2", "internal")
+        _respond(hass, mqtt_mock, channel=TOPICS[0])
         await hass.config_entries.async_remove(entry.entry_id)
         await hass.async_block_till_done()
         assert await read(first) is None
+        assert hass.states.is_state("select.radiator", "internal")
 
 
 @pytest.mark.parametrize("confirmed", [True, False], ids=["ack", "no-ack"])

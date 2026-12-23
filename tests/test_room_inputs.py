@@ -5,7 +5,15 @@ from homeassistant.data_entry_flow import FlowResultType
 
 from tests.test_config_flow import section
 from tests.test_disable import _disable
-from tests.test_mqtt import SET, TEMPERATURE, _advance, _commands, _respond, _setup_e1
+from tests.test_mqtt import (
+    SET,
+    TEMPERATURE,
+    _advance,
+    _commands,
+    _report,
+    _respond,
+    _setup_e1,
+)
 
 
 @pytest.mark.parametrize("reuse", [False, True])
@@ -16,6 +24,7 @@ async def test_paused_room_inputs(hass, mqtt_mock, entity_registry, freezer, reu
             domain, "test", name, suggested_object_id=name
         )
     entry = await _setup_e1(hass, mqtt_mock, "off", temperature_mode="priority")
+    await _report(hass, "external")
     _respond(hass, mqtt_mock)
     await _disable(hass, entry)
     for domain, name, value, old, attrs in (
@@ -56,6 +65,8 @@ async def test_reused_input(hass, mqtt_mock, entity_registry, freezer, when, dom
         domain, "test", "original", suggested_object_id=object_id
     )
     entry = await _setup_e1(hass, mqtt_mock, "off", temperature_mode="priority")
+    if when == "disabled":
+        await _report(hass, "external")
     _respond(hass, mqtt_mock)
     if when == "disabled":
         await _disable(hass, entry)

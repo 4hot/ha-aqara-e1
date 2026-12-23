@@ -92,6 +92,7 @@ const AQARA_TEXT = {
     off: 'Off',
     unknown: 'Unavailable',
     waitingUnits: 'Waiting for updated temperature units',
+    invalidTarget: 'Target outside the allowed range. Wait for a new reading.',
     unconfirmed: 'No confirmation from the thermostat yet',
     heating: 'Heating',
     heat_on: 'Turn on heating',
@@ -168,6 +169,7 @@ const AQARA_TEXT = {
     off: 'Выкл.',
     unknown: 'Недоступно',
     waitingUnits: 'Ожидание обновления единиц температуры',
+    invalidTarget: 'Заданная температура вне диапазона. Дождитесь нового показания.',
     unconfirmed: 'Пока нет подтверждения от термостата',
     heating: 'Обогрев',
     heat_on: 'Включить обогрев',
@@ -244,6 +246,7 @@ const AQARA_TEXT = {
     off: 'Вимк.',
     unknown: 'Недоступно',
     waitingUnits: 'Очікування оновлення одиниць температури',
+    invalidTarget: 'Задана температура поза діапазоном. Зачекайте на нове показання.',
     unconfirmed: 'Поки немає підтвердження від термостата',
     heating: 'Обігрів',
     heat_on: 'Увімкнути обігрів',
@@ -420,7 +423,7 @@ function aqaraState(hass, config, previous) {
   const target = mode ? numberValue(attributes.temperature) : null;
   const min = numberValue(attributes.min_temp);
   const max = numberValue(attributes.max_temp);
-  const waitingUnits = target !== null && !consistentScale(hass, controlUnit, min, max, target);
+  const targetIssue = dialIssue(hass, controlUnit, min, max, target);
   // HA converts the E1's limits and target to °F, but MQTT's temp_step
   // still describes native °C. Leave custom ranges and explicit steps alone.
   const reportedStep = numberValue(attributes.target_temp_step);
@@ -429,7 +432,7 @@ function aqaraState(hass, config, previous) {
   const step = e1Fahrenheit ? 0.9 : reportedStep ?? (controlUnit === '°F' ? 1 : 0.5);
   const control =
     mode === 'heat' &&
-    !waitingUnits &&
+    !targetIssue &&
     target !== null &&
     min !== null &&
     max !== null &&
@@ -458,8 +461,8 @@ function aqaraState(hass, config, previous) {
     unit: controlUnit,
     currentUnit: temperatureUnit(hass, mean),
     off: mode === 'off',
-    setpoint: waitingUnits ? null : target,
-    waitingUnits,
+    setpoint: targetIssue ? null : target,
+    targetIssue,
     current: numberValue(reported(mean)),
   };
 }
@@ -490,17 +493,17 @@ function temperatureUnit(hass, entity) {
   return normalizedState(declared ?? hass.config?.unit_system?.temperature).endsWith('f') ? '°F' : '°C';
 }
 
-function consistentScale(hass, unit, min, max, target) {
+function dialIssue(hass, unit, min, max, target) {
+  if (target === null) return;
   // climate.set_temperature takes the live HA unit. The MQTT climate can
   // still report its previous scale, and older Core omits temperature_unit.
-  if (hass.config?.unit_system?.temperature && unit !== temperatureUnit(hass)) return false;
-  // E1 limits are disjoint, including narrower ranges within the standard
-  // limits. Never reinterpret an old target as a number in the new unit.
-  if (min !== null && max !== null && min < max) {
-    if (min >= 5 && max <= 30) return unit === '°C' && !(target >= 41 && target <= 86);
-    if (min >= 41 && max <= 86) return unit === '°F' && !(target >= 5 && target <= 30);
-  }
-  return true;
+  if (hass.config?.unit_system?.temperature && unit !== temperatureUnit(hass)) return 'waitingUnits';
+  if (min === null || max === null || min >= max) return;
+  if (min >= 5 && max <= 30 && unit !== '°C') return 'waitingUnits';
+  if (min >= 41 && max <= 86 && unit !== '°F') return 'waitingUnits';
+  // Only clamp steps from a valid starting point. Otherwise a step up
+  // from an invalid 31 °C report would actually request a lower target.
+  if (target < min || target > max) return 'invalidTarget';
 }
 
 function sameTemperatureControl(previous, current) {
@@ -1935,7 +1938,7 @@ class AqaraE1Card extends HTMLElement {
     const sensor = reported(states[state.sources.sensor]);
     const ventilation = reported(states[state.sources.ventilation]);
     const labels = {
-      setpoint: off ? text.off : state.waitingUnits ? text.waitingUnits : formattedTemp(displayed, unit, locale),
+      setpoint: off ? text.off : state.targetIssue ? text[state.targetIssue] : formattedTemp(displayed, unit, locale),
       battery: text.charge[state.charge] ?? text.unknown,
       mean: currentText,
       preset: text.presets[state.preset] ?? text.unknown,

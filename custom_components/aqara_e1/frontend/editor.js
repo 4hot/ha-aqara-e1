@@ -1389,6 +1389,7 @@ const ROOM_STYLES = /* css */ `
   .room-item output{white-space:nowrap;font-size:13px}
   .room-item .ordinal{background:var(--soft);color:var(--ha);border-radius:50%;width:24px;flex:none;text-align:center;font-size:12px;line-height:24px}
   .room-item .drag{touch-action:none;cursor:grab;color:var(--hint);padding:8px 0}
+  .room-form:disabled .drag{touch-action:auto;cursor:default;opacity:.5}
   .room-item.target{outline:2px solid var(--ha)}
   .room-editor .jump{display:none}
   .room-editor .forward{background:var(--soft);border-radius:24px;padding:0 16px}
@@ -1668,6 +1669,7 @@ class RoomSettings {
     if (p.busy === "loading") status.textContent = t.loading;
     if (!ready) return;
     this.form.disabled = !!p.busy;
+    if (p.busy) this.cancelDrag?.();
     const save = this.el("save");
     save.disabled ||= this.invalid !== -1;
     if (this.invalid === 0 || this.invalid === 1) {
@@ -1698,6 +1700,7 @@ class RoomSettings {
   }
   render() {
     if (!this.settings || !this.p.data) return;
+    this.cancelDrag?.();
     this.jump.hidden = this.wizard;
     this.jump.textContent = this.t.sections + "  ▾";
     this.heading.textContent = this.t.titles[this.step] + " · " + (this.step + 1) + "/5";
@@ -1781,20 +1784,30 @@ class RoomSettings {
     const handle = node("span", "drag");
     handle.title = t.drag;
     handle.innerHTML = icon("M4 6h16M4 12h16M4 18h16");
+    // A disabled fieldset stops inputs, but not pointer events on this span.
     handle.onpointerdown = (e) => {
-      if (!e.isPrimary || e.button !== 0) return;
-      handle.setPointerCapture(e.pointerId);
+      if (this.p.busy || this.cancelDrag || !e.isPrimary || e.button !== 0) return;
+      const { pointerId } = e;
+      handle.setPointerCapture(pointerId);
       const items = Array.from(rows.children);
       let target = i;
       handle.onpointermove = (event) => {
+        if (event.pointerId !== pointerId) return;
         items[target].classList.remove("target");
         target = items.findIndex((el) => event.clientY < el.getBoundingClientRect().bottom);
         if (target < 0) target = items.length - 1;
         items[target].classList.add("target");
       };
-      handle.onlostpointercapture = () => items[target].classList.remove("target");
-      handle.onpointerup = () => {
-        if (target !== i) move(target);
+      this.cancelDrag = () => {
+        this.cancelDrag = null;
+        handle.onpointermove = handle.onpointerup = handle.onpointercancel = handle.onlostpointercapture = null;
+        items[target].classList.remove("target");
+        if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
+      };
+      handle.onpointerup = handle.onpointercancel = handle.onlostpointercapture = (event) => {
+        if (event.pointerId !== pointerId) return;
+        this.cancelDrag();
+        if (event.type === "pointerup" && !this.p.busy && target !== i) move(target);
       };
     };
     row.prepend(handle);
@@ -2335,7 +2348,7 @@ class ScheduleEditor extends HTMLElement {
     }
   }
 
-  async save(close = false, confirm) {
+  async save(close = false) {
     if (this.busy || this.el("save").disabled) return;
     const id = ++this.request;
     this.busy = "saving";
@@ -2343,14 +2356,23 @@ class ScheduleEditor extends HTMLElement {
     this.feedback = this.error = null;
     this.status();
     try {
-      const data = await this._hass.callWS({
+      const message = {
         type: this.room ? "aqara_e1/room/save" : "aqara_e1/schedule/save",
         ...(this.room ? { settings: structuredClone(this.room.settings) } : {}),
-        ...(confirm ? { confirm } : {}),
         entry_id: this.entry,
         version: this.data.version,
         schedule: structuredClone(this.draft),
-      });
+      };
+      let data;
+      try {
+        data = await this._hass.callWS(message);
+      } catch (e) {
+        if (id !== this.request) return;
+        if (!this.room || e?.code !== "confirm_removal" || !Array.isArray(e.entities)) throw e;
+        if (!window.confirm(this.roomText.confirm_removal + "\n\n" + e.entities.join("\n"))) return;
+        // Keep the form locked and confirm the exact revision and draft already submitted.
+        data = await this._hass.callWS({ ...message, confirm: e.entities });
+      }
       if (id !== this.request) return;
       this.data = data;
       this.updateSwitches(true);
@@ -2361,14 +2383,6 @@ class ScheduleEditor extends HTMLElement {
       if (close) this.exit();
     } catch (e) {
       if (id !== this.request) return;
-      if (this.room && e?.code === "confirm_removal" && !confirm && Array.isArray(e.entities)) {
-        if (window.confirm(this.roomText.confirm_removal + "\n\n" + e.entities.join("\n"))) {
-          this.busy = null;
-          this.status();
-          return this.save(close, e.entities);
-        }
-        return;
-      }
       if (this.room && e?.code === "reload_failed" && typeof e.entry_id === "string") {
         this.room.useEntry(e.entry_id);
         this.data = this.draft = null;

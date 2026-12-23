@@ -557,6 +557,7 @@ class Room:
                     extra[CONF_UNIQUE_ID],
                     self._contacts,
                     edited=edited,
+                    selection=valve.feed.pending,
                     bindings=self._bindings,
                 )
 
@@ -807,7 +808,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: E1Entry) -> bool:
 async def async_remove_entry(hass: HomeAssistant, entry: E1Entry) -> None:
     """HA already unloaded the room and discarded its runtime data."""
     forget_pauses(hass, entry.entry_id)
-    take_confirmations(hass, entry.entry_id)
+    pending = take_confirmations(hass, entry.entry_id)
     uids = {
         member.get(CONF_UNIQUE_ID, entry.unique_id) for _, member in _members(entry)
     }
@@ -825,6 +826,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: E1Entry) -> None:
                     controls.get(CONF_UNIQUE_ID, entry.unique_id),
                     entry.options.get(CONF_WINDOWS, []),
                     edited=edited,
+                    selection=pending[key].selection if key in pending else None,
                     bindings=entry.options.get(CONF_INPUT_BINDINGS),
                 )
                 for key, controls in _members(entry)

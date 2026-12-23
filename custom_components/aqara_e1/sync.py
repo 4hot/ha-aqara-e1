@@ -31,10 +31,12 @@ from .schedule import (
     native_state,
 )
 from .setpoints import (
+    confirms_target,
     convert_target,
     reported_target,
     restored_target,
     same_target,
+    target_unit,
     within_limits,
 )
 
@@ -73,10 +75,14 @@ def _reply_key(replies: _Replies, value: Value | None) -> Value | None:
         return value
     if not isinstance(value, (int, float)):
         return None
-    # Two distinct E1 steps may share a whole-degree °F reading. Consume
+    # Two distinct E1 steps may share a whole-degree reading. Consume
     # only one confirmation, keeping the other request's original timeout.
     return min(
-        (request for request in replies if same_target(value, request)),
+        (
+            request
+            for request in replies
+            if isinstance(request, (int, float)) and confirms_target(value, request)
+        ),
         key=lambda request: replies[request][0].deadline,
         default=None,
     )
@@ -189,6 +195,9 @@ class RoomSync:
             member: {} for member in members
         }
         self._expected: dict[tuple[str, str], _Replies] = {}
+        # A whole-degree display may not change when moving back from a
+        # half step. Keep this hint only for deduplicating peer commands.
+        self._rounded_steps: dict[str, float] = {}
         self._before_offline: dict[str, dict[str, Value | None]] = {}
         self._away = {member: AwayTransition() for member in members}
         self._resume_at: dict[str, datetime | None] = {}
@@ -277,6 +286,7 @@ class RoomSync:
     def _discard_edits(self, name: str, *, keep_confirmations: bool = False) -> None:
         """Cancel both directions, including edits queued behind a peer lock."""
         self._pending[name].clear()
+        self._rounded_steps.pop(name, None)
         for pending in self._pending.values():
             for key, (origin, _) in list(pending.items()):
                 if origin == name:
@@ -379,6 +389,7 @@ class RoomSync:
 
     def pause_for_contact(self) -> None:
         """Stop mirroring immediately without losing an unfinished Away return."""
+        self._rounded_steps.clear()
         for changes in self._pending.values():
             changes.clear()
         for transition in self._away.values():
@@ -389,6 +400,7 @@ class RoomSync:
 
     def reset(self, *, keep_confirmations: bool = False) -> None:
         """Discard commands, retaining the deadline for a delayed reset report."""
+        self._rounded_steps.clear()
         for changes in self._pending.values():
             changes.clear()
         if not keep_confirmations:
@@ -484,6 +496,17 @@ class RoomSync:
         """Resolve ambiguous Away temperatures before either schedule or sync sees an edit."""
         schedule = self._members[source]
         transition = self._away[source]
+        if source in self._rounded_steps and (
+            not _available(new)
+            or not _available(old)
+            or old.state != new.state
+            or _value(old, "preset_mode") != _value(new, "preset_mode")
+            or (
+                _value(old, "temperature") != _value(new, "temperature")
+                and _value(new, "temperature") != round(self._rounded_steps[source])
+            )
+        ):
+            self._rounded_steps.pop(source)
         # Only a previously live thermostat can have a stale state to replay.
         # Unknown startup states must not suppress the first real dial edit.
         if _available(old) and not _available(new):
@@ -874,7 +897,18 @@ class RoomSync:
                 pending.clear()
                 return
             outstanding = self._outstanding(target, key)
-            if _unchanged(key, _value(state, key), value) and not _active(outstanding):
+            current = _value(state, key)
+            if (
+                key == "temperature"
+                and origin != target
+                and type(current) is int
+                and (step := self._rounded_steps.get(target)) is not None
+                and current == round(step)
+            ):
+                # A confirmed 21.5 can display as 22. Still forward a new
+                # precise 22 from the other dial, even after the ACK expired.
+                current = step
+            if _unchanged(key, current, value) and not _active(outstanding):
                 continue
             command = value
             if key == "temperature":
@@ -886,6 +920,15 @@ class RoomSync:
                 if not within_limits(state.attributes, command):
                     continue
                 value = convert_target(command, UnitOfTemperature.CELSIUS)
+                displayed = _value(state, key)
+                if (
+                    type(displayed) is int
+                    and target_unit(displayed) == UnitOfTemperature.CELSIUS
+                    and value % 1
+                ):
+                    self._rounded_steps[target] = value
+                else:
+                    self._rounded_steps.pop(target, None)
                 self._away[target].early_target = (
                     value if _value(state, "preset_mode") == "away" else None
                 )
@@ -903,6 +946,8 @@ class RoomSync:
                     blocking=True,
                 )
             except (HomeAssistantError, TimeoutError) as err:
+                if key == "temperature":
+                    self._rounded_steps.pop(target, None)
                 # Roll back only this attempt, preserving older replies.
                 if queue and queue[-1] is reply:
                     queue.pop()

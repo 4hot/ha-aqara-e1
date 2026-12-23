@@ -7,6 +7,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, replace
 from math import isfinite
 
+from homeassistant.components import mqtt
 from homeassistant.config_entries import (
     ConfigEntry,
     ConfigEntryDisabler,
@@ -31,6 +32,7 @@ from .guard import ValveGuard
 from .mqtt_status import mqtt_connected
 from .schedule import TemporaryTarget, manual_target, native_state, schedule_store
 from .setpoints import matches_target, reported_target, within_limits
+from .temperature import PendingSelection
 from .window_detection import async_release_detector, valve_owners
 from .windows import Snapshot, confirmed_closed, snapshot_store
 
@@ -119,6 +121,23 @@ def _scheduled(hass: HomeAssistant, record: TemporaryTarget, current: State) -> 
     return matches_target(manual_target(current), record.scheduled_value(hass))
 
 
+def _selector_id(hass: HomeAssistant, source: str) -> tuple[str, str, str] | None:
+    """Match the registry identity recorded before the controller stopped."""
+    item = er.async_get(hass).async_get(source)
+    if not item or item.disabled or not item.device_id:
+        return None
+    return item.id, item.unique_id, item.device_id
+
+
+def _reported(state: State | None, mode: str) -> bool:
+    return bool(
+        state
+        and state.state == mode
+        and not state.attributes.get("restored")
+        and not state.attributes.get("assumed_state")
+    )
+
+
 async def _handoff(
     hass: HomeAssistant,
     uid: str | None,
@@ -130,24 +149,33 @@ async def _handoff(
     target: float | None,
     disabling: ConfigEntry | None,
     bindings: Mapping | None,
+    selection: PendingSelection | None,
 ) -> bool:
     """Switch probes, then undo only a recognizable temporary intervention."""
     guard = ValveGuard(hass, climate)
     unit = hass.config.units.temperature_unit
+    recipient = _selector_id(hass, source)
+    if not recipient or (selection and selection.recipient != recipient):
+        return False
+    interrupted = False
 
     def available() -> bool:
-        return mqtt_connected(hass) and _devices(hass, uid, disabling) == (
-            climate,
-            source,
+        return (
+            not interrupted
+            and mqtt_connected(hass)
+            and _devices(hass, uid, disabling) == (climate, source)
+            and _selector_id(hass, source) == recipient
         )
+
+    def internal() -> bool:
+        return confirmed and _reported(hass.states.get(source), "internal")
 
     def safe() -> bool:
         return (
             available()
             and hass.config.units.temperature_unit == unit
             and guard.can_restore()
-            and (probe := _live(hass, source)) is not None
-            and probe.state == "internal"
+            and internal()
             and all(
                 trusted_input(hass, bindings or {}, name)
                 and confirmed_closed(hass.states.get(name))
@@ -160,22 +188,52 @@ async def _handoff(
     # Its local echo cannot confirm the handoff or authorize heating.
     if not available() or not (probe := _live(hass, source, allow_assumed=True)):
         return False
+    if probe.state not in ("internal", "external"):
+        return False
+    # A previous external command can still take effect after unload. Even if
+    # HA displays internal, supersede it and require a new selector transition.
+    switching = probe.state == "external" or (
+        selection is not None and selection.mode == "external"
+    )
+    confirmed = not switching and _reported(probe, "internal")
     changed = asyncio.Event()
 
     @callback
     def report(_) -> None:
         changed.set()
 
+    @callback
+    def connection(online: bool) -> None:
+        nonlocal interrupted
+        if not online:
+            interrupted = True
+            changed.set()
+
+    @callback
+    def selector_report(event) -> None:
+        nonlocal confirmed
+        # Reject a retained internal state following unavailable, the local
+        # echo of an optimistic select, and attribute-only state changes.
+        old = event.data.get("old_state")
+        new = event.data.get("new_state")
+        if not _reported(new, "internal"):
+            confirmed = False
+        elif _reported(old, "external") and available():
+            confirmed = True
+        changed.set()
+
     # The room's own guard may have stopped. Observe the full probe exchange
     # so even a fault that clears in the same reply starts a settling period.
     with ExitStack() as listeners:
         listeners.callback(guard.start(report))
+        listeners.callback(mqtt.async_subscribe_connection_status(hass, connection))
         listeners.callback(
-            async_track_state_change_event(hass, [source, climate, *contacts], report)
+            async_track_state_change_event(hass, [source], selector_report)
         )
-        if probe.state != "internal":
-            if probe.state != "external":
-                return False
+        listeners.callback(
+            async_track_state_change_event(hass, [climate, *contacts], report)
+        )
+        if switching:
             await hass.services.async_call(
                 "select",
                 "select_option",
@@ -183,7 +241,7 @@ async def _handoff(
                 target={"entity_id": source},
                 blocking=True,
             )
-        while not ((probe := _live(hass, source)) and probe.state == "internal"):
+        while not internal():
             if not available():
                 return False
             await changed.wait()
@@ -288,6 +346,7 @@ async def async_disable_room(
                 entry.options[CONF_WINDOWS],
                 disabling=entry,
                 edited=edited,
+                selection=controllers[key].feed.pending,
                 bindings=entry.options.get(CONF_INPUT_BINDINGS),
             )
 
@@ -304,6 +363,7 @@ async def async_release(
     contacts: list[str],
     *,
     edited: set[str],
+    selection: PendingSelection | None,
     disabling: ConfigEntry | None = None,
     bindings: Mapping | None = None,
 ) -> None:
@@ -347,6 +407,7 @@ async def async_release(
                     target,
                     disabling,
                     bindings,
+                    selection,
                 )
     except (TimeoutError, HomeAssistantError, KeyError, ValueError, TypeError):
         # Service exception text may itself contain room identifiers and setpoints.

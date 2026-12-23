@@ -41,6 +41,17 @@ def matches_target(reported: object, requested: float) -> bool:
     return reported == round(target * 2) / 2
 
 
+def confirms_target(reported: object, requested: float) -> bool:
+    """Compare a pending command at the precision of the MQTT climate.
+
+    HA returns int only for whole precision. A 21.5 °C request can then
+    appear as 22 °C. Do not equate these two values for independent edits.
+    """
+    if type(reported) is int:
+        return reported == round(convert_target(requested, target_unit(reported)))
+    return matches_target(reported, requested)
+
+
 def reported_target(attrs: Mapping) -> float | None:
     """Check a live climate reading against its own scale before converting it.
 

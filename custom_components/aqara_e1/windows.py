@@ -19,7 +19,13 @@ from .const import (
     DOMAIN,
 )
 from .discovery import trusted_input
-from .setpoints import matches_target, reported_target, restored_target, within_limits
+from .setpoints import (
+    confirms_target,
+    matches_target,
+    reported_target,
+    restored_target,
+    within_limits,
+)
 
 
 def _reports_open(state: State | None) -> bool:
@@ -404,7 +410,12 @@ class Ventilation:
         )
         if not within_limits(state.attributes, target):
             return
-        target_ok = matches_target(reported_target(state.attributes), target)
+        reported = reported_target(state.attributes)
+        # Allow rounding only after an attempt, not when deciding whether
+        # to issue a fresh half-degree command.
+        target_ok = (confirms_target if self._attempts else matches_target)(
+            reported, target
+        )
         if mode_ok and preset_ok and target_ok:
             await self.async_finish()
             return

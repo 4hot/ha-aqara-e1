@@ -11,11 +11,10 @@ from homeassistant.util import dt as dt_util
 
 from .discovery import mqtt_sibling
 from .setpoints import (
+    confirms_target,
     convert_target,
-    matches_target,
     reported_target,
     same_target,
-    target_unit,
 )
 
 _REPORT_GAP = timedelta(seconds=5)
@@ -52,13 +51,7 @@ def _away_value(hass: HomeAssistant, climate: State) -> float | None:
 def _at_away(hass: HomeAssistant, climate: State, target: float) -> bool:
     """Compare the report at its own precision without widening the dial step."""
     away = _away_value(hass, climate)
-    if away is None:
-        return False
-    # HA returns int only for whole precision, including a Celsius climate
-    # configured to display 8.5 °C as 8 °C. Leave fractional reports exact.
-    if type(target) is int:
-        return target == round(convert_target(away, target_unit(target)))
-    return matches_target(target, away)
+    return away is not None and confirms_target(target, away)
 
 
 @dataclass

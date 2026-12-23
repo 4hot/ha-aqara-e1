@@ -548,19 +548,26 @@ class ValveRecovery:
         # The existing feed owns ordinary external selection, outage fallback
         # and health probes. During repair, wait for a fresh selector report.
         select = self.feed.select
-        repairing = "sensor" in self._attempts or (
-            self._incident and not self.feed.pending
+        now = dt_util.utcnow()
+        deadline = self.feed.fallback_at
+        # The protection retry budget must not mask the feed's original
+        # fallback deadline. Expiry hands the outstanding request back to
+        # the feed, even if a protection retry is due on this same tick.
+        repair_auto = (
+            self.feed.policy == "auto"
+            and (
+                "sensor" in self._attempts or (self._incident and not self.feed.pending)
+            )
+            and (deadline is None or now < deadline)
+            and ("sensor" not in self._failed or self.feed.pending is not None)
         )
         if self.feed.policy == "internal" and (
             self.feed.pending or self._read(select) != "internal"
         ):
             pending["sensor"] = (select, "internal")
         elif (
-            (
-                self.feed.policy == "external"
-                or (self.feed.policy == "auto" and repairing)
-            )
-            and not self.feed.cooling_down(dt_util.utcnow())
+            (self.feed.policy == "external" or repair_auto)
+            and not self.feed.cooling_down(now)
             and self.feed.room.mean is not None
             and self.feed.usable_input() is not None
             and (self.feed.pending or self._read(select) != "external")
@@ -712,7 +719,8 @@ class ValveRecovery:
             await self._send(ready)
         if self._failed or self._external_unavailable():
             await self._notify("failed")
-        elif not outstanding and recovered:
+        elif not outstanding and recovered and not self.feed.pending:
+            # Yielding to automatic fallback does not confirm the selector.
             await self._notify("ok")
         if not outstanding and completed and self._live() and not self._guard.blocked():
             await self._learn(now)
