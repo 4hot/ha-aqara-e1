@@ -467,7 +467,7 @@ The E1’s distinct setpoint ranges (5–30 °C or 41–86 °F) identify the sca
 
 **Before heating resumes.** All selected contacts must confirm that they are closed. A restored or assumed Closed reading (`assumed_state`) cannot end a pause. Wait for a live reading. Check the sensor connection if no update arrives.
 
-**Changing the target as heating resumes.** Suppose the room saved 22.5 °C before airing. If you set 18 °C for this E1 in Home Assistant just as it reports Heat and the valve confirms it, the remaining restore steps keep 18 °C. This applies when the closing delay ends and when disabling or removing a room during recovery. Without a new command the usual restore rules apply. If the E1 does not confirm the change, check the valve and its target.
+**Changing the target as heating resumes.** Suppose the room saved 22.5 °C before airing. If you set 18 °C for this E1 in Home Assistant just as it reports Heat and the valve confirms it, the remaining restore steps keep 18 °C. This applies when the closing delay ends and when disabling or removing a room during recovery. Without a new command the usual restore rules apply. A brief loss of connectivity does not cancel the pending choice. If the E1 does not confirm it, check the valve and set the target again in Home Assistant.
 
 **If a window sensor stops reporting.** Even before the opening delay expires, an open window followed by an unknown or unavailable reading can delay recovery after Away or a valve fault. Once all contacts confirm closure, the integration checks which changes are still needed. With no window contacts configured there is no such wait.
 

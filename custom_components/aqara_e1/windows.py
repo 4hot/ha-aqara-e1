@@ -261,8 +261,17 @@ class Ventilation:
             self._cancel_choice()
             self._cancel_choice = None
 
-    def reset_attempts(self) -> None:
-        """Allow another sequence on a new transition or reconnect."""
+    def reset_attempts(self, *, disconnected: bool = False) -> None:
+        """Reset a cycle without reviving an obsolete target after an outage."""
+        if (
+            disconnected
+            and self.saved
+            and self.open is False
+            and self._choice.target is not None
+        ):
+            # Availability can return after the new target was already reported.
+            # Keep waiting for this E1, without extending the original deadline.
+            return
         self._stop_choice()
         self._choice = RestoreChoice()
         self._attempts = 0
@@ -346,7 +355,7 @@ class Ventilation:
             or state.state not in ("heat", "off")
             or state.attributes.get("restored")
         ):
-            self.reset_attempts()
+            self.reset_attempts(disconnected=True)
             return
 
         if self.open:

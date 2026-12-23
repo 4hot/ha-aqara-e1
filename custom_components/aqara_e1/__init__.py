@@ -588,7 +588,7 @@ class Room:
         for valve in self.controllers.values():
             valve.feed.reset()
             valve.recovery.availability_changed()
-            valve.windows.reset_attempts()
+            valve.windows.reset_attempts(disconnected=True)
             valve.schedule.interrupted()
         self._wake()
 
