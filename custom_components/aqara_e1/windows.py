@@ -3,7 +3,6 @@
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
-from math import isfinite
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, State
@@ -20,7 +19,7 @@ from .const import (
     DOMAIN,
 )
 from .discovery import trusted_input
-from .setpoints import matches_target, restored_target, within_limits
+from .setpoints import matches_target, reported_target, restored_target, within_limits
 
 
 def _reports_open(state: State | None) -> bool:
@@ -60,9 +59,7 @@ class Snapshot:
             return (
                 state.state == "off"
                 and state.attributes.get("preset_mode") == self.preset
-                and matches_target(
-                    state.attributes.get("temperature"), self.temperature
-                )
+                and matches_target(reported_target(state.attributes), self.temperature)
             )
         return (
             self.action == "away"
@@ -239,13 +236,11 @@ class Ventilation:
             self._skipped = True
             self.deadline = None
             return None
-        temperature = state.attributes.get("temperature")
+        temperature = reported_target(state.attributes)
         if (
             state.state != "heat"
             or preset not in ("manual", "auto", "away")
-            or not isinstance(temperature, (int, float))
-            or not isfinite(temperature)
-            or not within_limits(state.attributes, temperature)
+            or temperature is None
             or not can_capture(state)
         ):
             return None
@@ -272,15 +267,14 @@ class Ventilation:
         if state.state == "off":
             return saved.action == "away" and saved.pause_confirmed
         preset = state.attributes.get("preset_mode")
-        target = state.attributes.get("temperature")
+        target = reported_target(state.attributes)
         return (
             state.state == "heat"
             and (
                 preset in ("manual", "auto")
                 or (saved.action == "off" and preset == "away")
             )
-            and type(target) in (int, float)
-            and isfinite(target)
+            and target is not None
         )
 
     async def async_finish(self) -> None:
@@ -408,7 +402,9 @@ class Ventilation:
             if restore_target is None
             else restore_target
         )
-        target_ok = matches_target(state.attributes.get("temperature"), target)
+        if not within_limits(state.attributes, target):
+            return
+        target_ok = matches_target(reported_target(state.attributes), target)
         if mode_ok and preset_ok and target_ok:
             await self.async_finish()
             return

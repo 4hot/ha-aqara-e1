@@ -111,8 +111,16 @@ class PendingSelection:
     mode: str
     retry_at: datetime
     deadline: datetime | None
-    probe_at: datetime | None
     started_unknown: bool
+
+
+@dataclass(frozen=True)
+class ProbeDelay:
+    """An acknowledged return to internal does not cancel the probe delay."""
+
+    recipient: tuple[str, str, str]
+    until: datetime
+    reason: str
 
 
 class TemperatureFeed:
@@ -137,7 +145,7 @@ class TemperatureFeed:
         self._sent_source: str | None = None
         self._input_deadline: datetime | None = None
         self._retry_write_at: datetime | None = None
-        self._probe_at: datetime | None = None
+        self.probe: ProbeDelay | None = None
         self._session = 0
         self.status = "disconnected"
 
@@ -158,23 +166,46 @@ class TemperatureFeed:
     def _requested(self) -> str | None:
         return self.pending.mode if self.pending else None
 
-    def resume_selection(self, pending: PendingSelection | None) -> None:
-        """A renamed selector may inherit its request. A replacement must not."""
-        if pending and self.policy == "auto" and self._recipient() == pending.recipient:
+    @property
+    def probe_at(self) -> datetime | None:
+        return self.probe.until if self.probe else None
+
+    def cooling_down(self, now: datetime) -> bool:
+        return self.probe is not None and now < self.probe.until
+
+    def check_recipient(self) -> None:
+        """A renamed selector may inherit its requests. A replacement must not."""
+        if not (self.pending or self.probe) or not (recipient := self._recipient()):
+            return
+        if self.pending and self.pending.recipient != recipient:
+            self.pending = None
+            self._input_deadline = None
+        if self.probe and self.probe.recipient != recipient:
+            self.probe = None
+            self._input_deadline = None
+
+    def resume_selection(
+        self, pending: PendingSelection | None, probe: ProbeDelay | None
+    ) -> None:
+        """A policy change cannot cancel a command already sent to this E1."""
+        recipient = self._recipient()
+        if pending and pending.recipient == recipient:
             self.pending = pending
-            self._input_deadline = pending.deadline
-            self._probe_at = pending.probe_at
-            if pending.mode == "external":
+        if probe and probe.recipient == recipient:
+            self.probe = probe
+        if self.pending:
+            self._input_deadline = self.pending.deadline
+            if self.pending.mode == "external":
                 self.status = "selecting_external"
+        elif self.probe:
+            self._input_deadline = self.probe.until - REFRESH_INTERVAL
 
     def reset(self) -> None:
         """Re-send a confirmed reading, but never trust a cached pending selection."""
         self._session += 1
         self._sent_at = self._retry_write_at = None
-        # retry_at only rate-limits a repeated command. Even after a long
-        # disconnect, an unconfirmed internal request may still take effect.
-        if not self.pending:
-            self._probe_at = None
+        # A broker reconnect cannot revoke an in-flight internal request
+        # or shorten a failed probe's original five-minute delay.
         self.status = "disconnected"
 
     def acknowledge(self, old: State | None, state: State | None) -> None:
@@ -197,15 +228,10 @@ class TemperatureFeed:
         ):
             self.pending = None
 
-    async def _select_mode(self, mode: str, now: datetime) -> None:
+    def begin_selection(self, mode: str, now: datetime) -> bool:
+        """Track feed and protection commands before the service can reply."""
         if not (recipient := self._recipient()):
-            return
-        # Retry an unconfirmed command at most once a minute. A change of
-        # direction (in particular, recovery) always takes effect immediately.
-        if self.pending and self.pending.mode == mode and now < self.pending.retry_at:
-            if mode == "external" and self.status != "selector_error":
-                self.status = "selecting_external"
-            return
+            return False
         if mode == "external":
             # A select service returning does not prove a new device report.
             if self._requested != mode and self._retry_write_at is None:
@@ -223,9 +249,19 @@ class TemperatureFeed:
             mode,
             now + MIN_INTERVAL,
             self._input_deadline,
-            self._probe_at,
             started_unknown,
         )
+        return True
+
+    async def _select_mode(self, mode: str, now: datetime) -> None:
+        # Retry an unconfirmed command at most once a minute. A change of
+        # direction (in particular, recovery) always takes effect immediately.
+        if self.pending and self.pending.mode == mode and now < self.pending.retry_at:
+            if mode == "external" and self.status != "selector_error":
+                self.status = "selecting_external"
+            return
+        if not self.begin_selection(mode, now):
+            return
         session = self._session
         try:
             await self.hass.services.async_call(
@@ -258,12 +294,12 @@ class TemperatureFeed:
             or source.attributes.get("assumed_state")
         ):
             await self._select_mode("internal", now)
-        else:
-            self.pending = None
 
     async def _cool_down(self, source: State, now: datetime) -> None:
         """Switch back and wait before another external probe after a failure."""
-        self._probe_at = now + REFRESH_INTERVAL
+        if not (recipient := self._recipient()):
+            return
+        self.probe = ProbeDelay(recipient, now + REFRESH_INTERVAL, self.status)
         self._retry_write_at = None
         await self._fallback(source, now)
 
@@ -300,27 +336,24 @@ class TemperatureFeed:
             self._input_failed(now, "selector_unavailable")
             return
 
-        if self.pending and self.pending.recipient != self._recipient():
-            self.pending = None
-            self._input_deadline = self._probe_at = None
-
         number = self.usable_input()
         if not number:
-            self._retry_write_at = self._probe_at = None
+            self._retry_write_at = None
             self._input_failed(now, "input_unavailable")
             await self._fallback(source, now)
             return
 
         mean = self.room.mean
         if mean is None:
-            if self._probe_at is None and self._retry_write_at is None:
+            if self.probe is None and self._retry_write_at is None:
                 self.status = "no_reading"
             await self._fallback(source, now)
             return
 
         # Service failures and missing acknowledgments lack a reliable recovery
         # event. Probe periodically instead of flipping modes every minute.
-        if self._probe_at and now < self._probe_at:
+        if self.probe and self.cooling_down(now):
+            self.status = self.probe.reason
             await self._fallback(source, now)
             return
         if self._retry_write_at or self._requested == "external":
@@ -387,7 +420,7 @@ class TemperatureFeed:
                 raise
             self._input_failed(now, "write_error")
             self._retry_write_at = now + MIN_INTERVAL
-            if self._probe_at is not None:
+            if self.probe is not None:
                 self._input_deadline = now
                 await self._cool_down(source, now)
             raise
@@ -396,5 +429,5 @@ class TemperatureFeed:
             return
         # The service accepted the write. A Zigbee delivery ACK isn't exposed.
         self.status = "sent"
-        self._input_deadline = self._retry_write_at = self._probe_at = None
+        self._input_deadline = self._retry_write_at = self.probe = None
         self._sent, self._sent_at, self._sent_source = mean, now, active

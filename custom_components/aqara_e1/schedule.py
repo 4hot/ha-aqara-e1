@@ -5,7 +5,6 @@ import logging
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
-from math import isfinite
 
 from homeassistant.const import EVENT_CALL_SERVICE, UnitOfTemperature
 from homeassistant.core import Context, Event, HomeAssistant, State, callback
@@ -20,6 +19,7 @@ from .discovery import mqtt_sibling
 from .setpoints import (
     convert_target,
     matches_target,
+    reported_target,
     restored_target,
     target_unit,
     within_limits,
@@ -298,10 +298,7 @@ def manual_target(state: State | None) -> float | None:
         or state.attributes.get("preset_mode") != "manual"
     ):
         return None
-    value = state.attributes.get("temperature")
-    if type(value) not in (int, float) or not isfinite(value):
-        return None
-    return value
+    return reported_target(state.attributes)
 
 
 class ValveSchedule:

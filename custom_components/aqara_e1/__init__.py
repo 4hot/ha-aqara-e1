@@ -670,6 +670,7 @@ class Room:
         deadlines = [
             self.temperature.fallback_at,
             *(v.feed.fallback_at for v in self.controllers.values()),
+            *(v.feed.probe_at for v in self.controllers.values()),
             *(v.schedule.resume_at for v in self.controllers.values()),
             *(v.recovery.deadline for v in self.controllers.values()),
             next_boundary(now)

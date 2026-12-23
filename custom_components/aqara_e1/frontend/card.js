@@ -91,6 +91,7 @@ const AQARA_TEXT = {
     on: 'On',
     off: 'Off',
     unknown: 'Unavailable',
+    waitingUnits: 'Waiting for updated temperature units',
     unconfirmed: 'No confirmation from the thermostat yet',
     heating: 'Heating',
     heat_on: 'Turn on heating',
@@ -166,6 +167,7 @@ const AQARA_TEXT = {
     on: 'Вкл.',
     off: 'Выкл.',
     unknown: 'Недоступно',
+    waitingUnits: 'Ожидание обновления единиц температуры',
     unconfirmed: 'Пока нет подтверждения от термостата',
     heating: 'Обогрев',
     heat_on: 'Включить обогрев',
@@ -241,6 +243,7 @@ const AQARA_TEXT = {
     on: 'Увімк.',
     off: 'Вимк.',
     unknown: 'Недоступно',
+    waitingUnits: 'Очікування оновлення одиниць температури',
     unconfirmed: 'Поки немає підтвердження від термостата',
     heating: 'Обігрів',
     heat_on: 'Увімкнути обігрів',
@@ -417,6 +420,7 @@ function aqaraState(hass, config, previous) {
   const target = mode ? numberValue(attributes.temperature) : null;
   const min = numberValue(attributes.min_temp);
   const max = numberValue(attributes.max_temp);
+  const waitingUnits = target !== null && !consistentScale(hass, controlUnit, min, max, target);
   // HA converts the E1's limits and target to °F, but MQTT's temp_step
   // still describes native °C. Leave custom ranges and explicit steps alone.
   const reportedStep = numberValue(attributes.target_temp_step);
@@ -425,6 +429,7 @@ function aqaraState(hass, config, previous) {
   const step = e1Fahrenheit ? 0.9 : reportedStep ?? (controlUnit === '°F' ? 1 : 0.5);
   const control =
     mode === 'heat' &&
+    !waitingUnits &&
     target !== null &&
     min !== null &&
     max !== null &&
@@ -453,7 +458,8 @@ function aqaraState(hass, config, previous) {
     unit: controlUnit,
     currentUnit: temperatureUnit(hass, mean),
     off: mode === 'off',
-    setpoint: target,
+    setpoint: waitingUnits ? null : target,
+    waitingUnits,
     current: numberValue(reported(mean)),
   };
 }
@@ -482,6 +488,19 @@ function normalizeIllustrationSize(value) {
 function temperatureUnit(hass, entity) {
   const declared = entity?.attributes?.unit_of_measurement ?? entity?.attributes?.temperature_unit;
   return normalizedState(declared ?? hass.config?.unit_system?.temperature).endsWith('f') ? '°F' : '°C';
+}
+
+function consistentScale(hass, unit, min, max, target) {
+  // climate.set_temperature takes the live HA unit. The MQTT climate can
+  // still report its previous scale, and older Core omits temperature_unit.
+  if (hass.config?.unit_system?.temperature && unit !== temperatureUnit(hass)) return false;
+  // E1 limits are disjoint, including narrower ranges within the standard
+  // limits. Never reinterpret an old target as a number in the new unit.
+  if (min !== null && max !== null && min < max) {
+    if (min >= 5 && max <= 30) return unit === '°C' && !(target >= 41 && target <= 86);
+    if (min >= 41 && max <= 86) return unit === '°F' && !(target >= 5 && target <= 30);
+  }
+  return true;
 }
 
 function sameTemperatureControl(previous, current) {
@@ -1916,7 +1935,7 @@ class AqaraE1Card extends HTMLElement {
     const sensor = reported(states[state.sources.sensor]);
     const ventilation = reported(states[state.sources.ventilation]);
     const labels = {
-      setpoint: off ? text.off : formattedTemp(displayed, unit, locale),
+      setpoint: off ? text.off : state.waitingUnits ? text.waitingUnits : formattedTemp(displayed, unit, locale),
       battery: text.charge[state.charge] ?? text.unknown,
       mean: currentText,
       preset: text.presets[state.preset] ?? text.unknown,

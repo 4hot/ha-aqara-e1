@@ -4,12 +4,19 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from math import isfinite
 
+from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, UnitOfTemperature
 from homeassistant.core import HomeAssistant, State
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
 from .discovery import mqtt_sibling
-from .setpoints import matches_target, reported_target, same_target
+from .setpoints import (
+    convert_target,
+    matches_target,
+    reported_target,
+    same_target,
+    target_unit,
+)
 
 _REPORT_GAP = timedelta(seconds=5)
 # Setup and valve alarms can trail the first frost report by well over 5 s.
@@ -29,17 +36,29 @@ def _away_value(hass: HomeAssistant, climate: State) -> float | None:
     if state and not state.attributes.get("restored"):
         try:
             value = float(state.state)
-            if isfinite(value):
-                return value
-        except ValueError:
+            unit = state.attributes.get(ATTR_UNIT_OF_MEASUREMENT)
+            # HA can pin this number to a different unit and round an integer
+            # 8 °C to 46 °F or 281 K. Recover the native E1 step before
+            # matching the independently rounded climate (46.4 or 46.5 °F).
+            if isfinite(value) and (unit is None or unit in UnitOfTemperature):
+                native = convert_target(value, UnitOfTemperature.CELSIUS, unit)
+                if 5 <= native <= 30:
+                    return native
+        except (ValueError, OverflowError):
             pass
     return climate.attributes.get("min_temp")
 
 
 def _at_away(hass: HomeAssistant, climate: State, target: float) -> bool:
-    """A climate may round the precise Away number to whole °F."""
+    """Compare the report at its own precision without widening the dial step."""
     away = _away_value(hass, climate)
-    return away is not None and matches_target(target, away)
+    if away is None:
+        return False
+    # HA returns int only for whole precision, including a Celsius climate
+    # configured to display 8.5 °C as 8 °C. Leave fractional reports exact.
+    if type(target) is int:
+        return target == round(convert_target(away, target_unit(target)))
+    return matches_target(target, away)
 
 
 @dataclass

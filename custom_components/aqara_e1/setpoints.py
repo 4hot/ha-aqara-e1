@@ -50,10 +50,14 @@ def reported_target(attrs: Mapping) -> float | None:
     value = attrs.get("temperature")
     if type(value) not in (int, float) or not (5 <= value <= 30 or 41 <= value <= 86):
         return None
+    unit = attrs.get("temperature_unit")
+    if unit is not None and unit != target_unit(value):
+        return None
     low, high = attrs.get("min_temp"), attrs.get("max_temp")
     if (
         type(low) not in (int, float)
         or type(high) not in (int, float)
+        or not (5 <= low <= high <= 30 or 41 <= low <= high <= 86)
         or not low <= value <= high
     ):
         return None

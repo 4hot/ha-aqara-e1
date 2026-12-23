@@ -30,7 +30,7 @@ from .discovery import mqtt_sibling, trusted_input
 from .guard import ValveGuard
 from .mqtt_status import mqtt_connected
 from .schedule import TemporaryTarget, manual_target, native_state, schedule_store
-from .setpoints import matches_target, within_limits
+from .setpoints import matches_target, reported_target, within_limits
 from .window_detection import async_release_detector, valve_owners
 from .windows import Snapshot, confirmed_closed, snapshot_store
 
@@ -218,7 +218,7 @@ async def _handoff(
                 (current := _live(hass, climate))
                 and current.state == "heat"
                 and current.attributes.get("preset_mode") == preset
-                and matches_target(current.attributes.get("temperature"), target)
+                and matches_target(reported_target(current.attributes), target)
             )
 
         if (
@@ -232,7 +232,7 @@ async def _handoff(
         commands = []
         if saved and saved.action == "off" and state.state == "off":
             if attrs.get("preset_mode") != preset or not matches_target(
-                attrs.get("temperature"), saved.temperature
+                reported_target(attrs), saved.temperature
             ):
                 return False
             commands.append(("set_hvac_mode", {"hvac_mode": "heat"}))

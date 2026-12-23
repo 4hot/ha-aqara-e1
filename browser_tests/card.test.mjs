@@ -1541,6 +1541,66 @@ describe("Commands awaiting device reports", () => {
     });
   }
 
+  for (const from of ["°C", "°F"]) {
+    for (const explicit of [true, false]) {
+      for (const pending of [true, false]) {
+        test(`Stale scale from ${from} declared=${explicit} pending=${pending}`, async (t) => {
+          const { page, ring } = await linkedRing(t);
+          const to = from === "°C" ? "°F" : "°C";
+          const initial = steps.find((s) => s.unit === from && s.native === 21);
+          const fresh = steps.find((s) => s.unit === to && s.native === (pending ? 23 : 21));
+          const attrs = ({ unit, target }) => ({
+            temperature: target,
+            temperature_unit: explicit ? unit : undefined,
+            min_temp: unit === "°F" ? 41 : 5,
+            max_temp: unit === "°F" ? 86 : 30,
+            target_temp_step: 0.5,
+          });
+          const system = (unit) => page.evaluate((temperature) => {
+            window.hass = { ...hass, config: { ...hass.config, unit_system: { temperature } } };
+            card.hass = hass;
+          }, unit);
+          await system(from);
+          await report(page, t2, "heat", attrs(initial));
+          if (pending) {
+            await stallServices(page);
+            await ring.press("ArrowUp");
+          } else {
+            await startStep(page, ring, 1);
+            assert.equal(await ring.getAttribute("data-turning"), "");
+          }
+          const sent = pending ? [initial.next] : [];
+          await system(to);
+          assert.equal(await ring.getAttribute("data-turning"), null);
+          if (pending) await page.evaluate(() => requests[0].reject(new Error("Previous scale")));
+          else await page.mouse.up();
+          assert.equal(await ring.getAttribute("aria-disabled"), "true");
+          assert.equal(await ring.getAttribute("aria-valuenow"), null);
+          assert.match(await page.locator(".e1-glass").getAttribute("aria-label"), /Ожидание обновления единиц/);
+          assert.equal(await page.locator(".e1-power").getAttribute("aria-disabled"), "false");
+          await ring.press("ArrowUp");
+          await startStep(page, ring, 1);
+          await page.mouse.up();
+
+          // A new unit alone, or even new limits with the old target, is insufficient.
+          await report(page, t2, "heat", { temperature_unit: explicit ? to : undefined });
+          assert.equal(await ring.getAttribute("aria-disabled"), "true");
+          await report(page, t2, "heat", { ...attrs(fresh), temperature: initial.target });
+          assert.equal(await ring.getAttribute("aria-disabled"), "true");
+
+          await report(page, t2, "heat", attrs(fresh));
+          assert.equal(await ring.getAttribute("aria-disabled"), "false");
+          assert.equal(await ring.getAttribute("aria-valuenow"), String(fresh.target));
+          assert.equal(await page.locator(".e1-error").isVisible(), false);
+          assert.deepEqual(await calls(page), temperatureCalls(sent));
+          await ring.press("ArrowUp");
+          assert.deepEqual(await calls(page), temperatureCalls([...sent, fresh.next]));
+          if (pending) await page.evaluate(() => requests[1].resolve());
+        });
+      }
+    }
+  }
+
   for (const startF of [false, true]) {
     for (const change of [false, true]) {
       const endF = change ? !startF : startF;

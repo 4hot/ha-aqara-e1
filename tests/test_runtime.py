@@ -48,7 +48,14 @@ def test_readings():
 
 def climate(hass, mode="heat", preset="auto", temperature=21.5):
     hass.states.async_set(
-        CLIMATE, mode, {"preset_mode": preset, "temperature": temperature}
+        CLIMATE,
+        mode,
+        {
+            "preset_mode": preset,
+            "temperature": temperature,
+            "min_temp": 5,
+            "max_temp": 30,
+        },
     )
 
 

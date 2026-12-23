@@ -31,7 +31,7 @@ from .mqtt_status import mqtt_connected
 from .protection import member_policy, protection_options
 from .schedule import native_state
 from .switch_targets import async_targeted_switches, switch_command
-from .temperature import PendingSelection, TemperatureFeed
+from .temperature import PendingSelection, ProbeDelay, TemperatureFeed
 from .window_detection import FIELD, PendingOff, WindowOverride
 
 _LOGGER = logging.getLogger(__name__)
@@ -57,6 +57,7 @@ class _Reload:
     manual: _Pending
     detector: PendingOff | None
     selection: PendingSelection | None
+    probe: ProbeDelay | None
 
 
 _RELOAD = HassKey[dict[str, dict[str, _Reload]]](f"{DOMAIN}.switch_confirmations")
@@ -82,9 +83,10 @@ def save_confirmations(
         detector = valve.detector.pending_off
         if detector and detector[1] < now:
             detector = None
-        selection = valve.feed.pending if valve.feed.policy == "auto" else None
-        if requests or detector or selection:
-            pending[valve.detector.key] = _Reload(requests, detector, selection)
+        selection = valve.feed.pending
+        probe = valve.feed.probe if valve.feed.cooling_down(now) else None
+        if requests or detector or selection or probe:
+            pending[valve.detector.key] = _Reload(requests, detector, selection, probe)
     if pending:
         hass.data.setdefault(_RELOAD, {})[entry_id] = pending
 
@@ -156,7 +158,7 @@ class ValveRecovery:
     def watch_requests(self, pending: _Reload | None) -> Callable[[], None]:
         """Watch once per valve, including the time spent loading snapshots."""
         if pending:
-            self.feed.resume_selection(pending.selection)
+            self.feed.resume_selection(pending.selection, pending.probe)
             self._requests = pending.manual
             if self.detector.active:
                 self.detector.pending_off = pending.detector
@@ -546,18 +548,22 @@ class ValveRecovery:
         # The existing feed owns ordinary external selection, outage fallback
         # and health probes. During repair, wait for a fresh selector report.
         select = self.feed.select
-        if self.feed.policy == "internal" and self._read(select) != "internal":
+        repairing = "sensor" in self._attempts or (
+            self._incident and not self.feed.pending
+        )
+        if self.feed.policy == "internal" and (
+            self.feed.pending or self._read(select) != "internal"
+        ):
             pending["sensor"] = (select, "internal")
         elif (
             (
                 self.feed.policy == "external"
-                or (self._incident or "sensor" in self._attempts)
-                and self.feed.policy == "auto"
-                and not self.feed.pending
+                or (self.feed.policy == "auto" and repairing)
             )
+            and not self.feed.cooling_down(dt_util.utcnow())
             and self.feed.room.mean is not None
             and self.feed.usable_input() is not None
-            and self._read(select) != "external"
+            and (self.feed.pending or self._read(select) != "external")
         ):
             pending["sensor"] = (select, "external")
         return pending
@@ -575,10 +581,11 @@ class ValveRecovery:
                     "external",
                 ) or not self.feed.identity.writable(name):
                     continue
-                # Forget an older, opposite request and allow the first reading
-                # immediately after a positive external acknowledgement.
-                self.feed.pending = None
+                # The recovery budget owns retries. The feed owns confirmation
+                # even if a room save changes the policy before the reply.
                 self.feed.reset()
+                if not self.feed.begin_selection(target, dt_util.utcnow()):
+                    continue
                 domain, service, data = "select", "select_option", {"option": target}
             else:
                 if value not in ("on", "off"):
@@ -642,6 +649,7 @@ class ValveRecovery:
 
     async def async_update(self, now: datetime) -> bool:
         """Return whether the ordinary temperature feed can run on this tick."""
+        self.feed.check_recipient()
         if not self._enabled:
             return True
         self.availability_changed()
