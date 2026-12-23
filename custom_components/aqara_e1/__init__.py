@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from collections.abc import Callable, Iterator, Mapping
+from contextlib import ExitStack
 from datetime import datetime, timedelta
 from hashlib import sha256
 
@@ -43,11 +44,14 @@ from .recovery import (
     take_confirmations,
 )
 from .removal import (
+    ReleaseLinks,
     async_clear_disabled_issue,
     async_disable_room,
     async_release,
+    take_release_links,
     track_release_diagnostics,
     watch_pending_unload,
+    watch_release_links,
 )
 from .schedule import (
     ValveSchedule,
@@ -494,7 +498,9 @@ class Room:
             self._cancel_deadline()
             self._cancel_deadline = None
 
-    async def async_release_removed(self, edited: set[str]) -> None:
+    async def async_release_removed(
+        self, edited: set[str], links: ReleaseLinks
+    ) -> None:
         """Only release dropped members. Renaming or reordering keeps ownership."""
         members = {
             extra[CONF_UNIQUE_ID]
@@ -557,6 +563,7 @@ class Room:
                     extra[CONF_UNIQUE_ID],
                     self._contacts,
                     edited=edited,
+                    links=links,
                     selection=valve.feed.pending,
                     bindings=self._bindings,
                 )
@@ -756,6 +763,7 @@ def _recover_bindings(hass: HomeAssistant, entry: E1Entry) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: E1Entry) -> bool:
     """Start one entry per room, including existing single-radiator entries."""
+    take_release_links(hass, entry.entry_id)
     if not await mqtt.async_wait_for_mqtt_client(hass):
         raise ConfigEntryNotReady("MQTT is not ready")
     from .config_flow import group_title
@@ -794,22 +802,23 @@ async def _reload(hass: HomeAssistant, entry: E1Entry) -> None:
 
 async def async_unload_entry(hass: HomeAssistant, entry: E1Entry) -> bool:
     """Cancel listeners and timers while retaining active ventilation cycles."""
-    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
-        return False
     room = entry.runtime_data
     uids = {valve.recovery.detector.uid for valve in room.controllers.values()}
-    with track_detector_edits(hass, uids) as edited:
+    with ExitStack() as listeners, track_detector_edits(hass, uids) as edited:
+        links = watch_release_links(hass, listeners, uids)
+        if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+            return False
         room._stop()
-        await room.async_release_removed(edited)
+        await room.async_release_removed(edited, links)
         if entry.disabled_by is ConfigEntryDisabler.USER:
-            await async_disable_room(hass, entry, _members(entry), edited)
+            await async_disable_room(hass, entry, _members(entry), edited, links)
         elif entry.disabled_by is None:
             save_confirmations(
                 hass,
                 entry.entry_id,
                 ((v.recovery, v.schedule) for v in room.controllers.values()),
             )
-            watch_pending_unload(hass, entry, uids)
+            watch_pending_unload(hass, entry, listeners, links)
     return True
 
 
@@ -821,9 +830,13 @@ async def async_remove_entry(hass: HomeAssistant, entry: E1Entry) -> None:
         member.get(CONF_UNIQUE_ID, entry.unique_id) for _, member in _members(entry)
     }
     with (
+        ExitStack() as listeners,
         track_release_diagnostics(hass, uids),
         track_detector_edits(hass, uids) as edited,
     ):
+        links = watch_release_links(
+            hass, listeners, uids, take_release_links(hass, entry.entry_id)
+        )
         await asyncio.gather(
             *(
                 async_release(
@@ -833,6 +846,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: E1Entry) -> None:
                     controls.get(CONF_UNIQUE_ID, entry.unique_id),
                     entry.options.get(CONF_WINDOWS, []),
                     edited=edited,
+                    links=links,
                     selection=pending[key].selection if key in pending else None,
                     was_disabled=entry.disabled_by is not None,
                     bindings=entry.options.get(CONF_INPUT_BINDINGS),

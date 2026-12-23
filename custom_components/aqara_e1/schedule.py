@@ -319,7 +319,6 @@ class PendingSchedule:
     identity: tuple[str, str, str]
     replies: dict[float, _Expected]
     waiting: float | None
-    user_edit: tuple[str, datetime] | None
 
 
 @dataclass(frozen=True)
@@ -351,7 +350,6 @@ class ValveSchedule:
         self._reload_pending = False
         self.resume_at: datetime | None = None
         self._expected: dict[float, _Expected] = {}
-        self._user_edit: tuple[str, datetime] | None = None
         self._correction: _Correction | None = None
         self._window_return: TemporaryTarget | None = None
         self._last_request: float | None = None
@@ -402,7 +400,6 @@ class ValveSchedule:
             self._identity,
             replies,
             self._last_request if self._retry else None,
-            self._user_edit if self._user_edit and now <= self._user_edit[1] else None,
         )
 
     def resume_replies(self, pending: PendingSchedule | None) -> None:
@@ -417,7 +414,6 @@ class ValveSchedule:
         }
         if self._expected:
             self._reload_pending = self._interrupted
-            self._user_edit = pending.user_edit
         # A reload cannot restart the wait or cause an early second send.
         if pending.waiting is not None and pending.waiting in self._expected:
             self._last_request = pending.waiting
@@ -499,6 +495,22 @@ class ValveSchedule:
         """An explicit 5 °C schedule request is not an Away transition."""
         return self._pending_target(value, dt_util.utcnow()) is not None
 
+    def shares_override(self, origin: "ValveSchedule", value: float) -> bool:
+        """A mirrored manual choice can match this valve's pending slot target."""
+        current = self._record
+        choice = origin._record
+        return bool(
+            current
+            and not current.overridden
+            and choice
+            and choice.overridden
+            and choice.period == current.period
+            and (slot := current_interval(self.plan, dt_util.utcnow()))
+            and slot[0] == current.period
+            and matches_target(value, choice.manual)
+            and self.expects(value)
+        )
+
     def accept_override(self, now: datetime, value: float | None) -> None:
         """A newer manual choice supersedes the previous schedule baseline."""
         self._finish_gap()
@@ -515,7 +527,14 @@ class ValveSchedule:
         )
         self._retry = None
 
-    def observe(self, old: State | None, new: State | None, paused: bool) -> bool:
+    def observe(
+        self,
+        old: State | None,
+        new: State | None,
+        paused: bool,
+        *,
+        explicit: bool = False,
+    ) -> bool:
         """Filter our own setpoints before sync. Accept a dial edit until the next slot."""
         if (
             not new
@@ -537,29 +556,22 @@ class ValveSchedule:
             if self._pending(v, reply.deadline, now)
         }
         self._correction = None
-        # Core can reuse a service context on MQTT updates for five
-        # seconds. Only the first target change carries the user's intent.
-        user = new.context.user_id is not None and not (
-            self._user_edit
-            and self._user_edit[0] == new.context.id
-            and now <= self._user_edit[1]
-        )
+        # An unrelated MQTT reply can inherit a user context. Only an
+        # exact service match from RoomSync can override a pending reply.
         # Cached reports still need the normal reconnect grace period. A
         # fresh HA edit during a room reload can supersede an inherited
         # request immediately, including an explicit choice of that value.
         if self._interrupted and not (
-            self._reload_pending and user and not paused and previous is not None
+            self._reload_pending and explicit and not paused and previous is not None
         ):
             return True
-        if user:
-            self._user_edit = (new.context.id, now + timedelta(seconds=5))
         if (target := self._pending_target(value, now)) is not None:
             reply = self._expected[target]
-            if reply.repeated and not user:
+            if reply.repeated and not explicit:
                 reply.repeated = False
             else:
                 del self._expected[target]
-            if not user:
+            if not explicit:
                 if (
                     reply.manual is not None
                     and previous == reply.manual

@@ -59,6 +59,7 @@ class _Reply:
 
     deadline: datetime
     before_away: bool = False
+    override_from: str | None = None
 
 
 type _Replies = dict[Value, deque[_Reply]]
@@ -327,10 +328,10 @@ class RoomSync:
             self._members[name].preserve_manual()
             changed(name)
 
-        if "temperature" in self._keys and len(self._members) > 1:
-            yield self.hass.bus.async_listen(
-                EVENT_CALL_SERVICE, self._requested, event_filter=_temperature_call
-            )
+        # A schedule can be enabled live, including in a single-valve room.
+        yield self.hass.bus.async_listen(
+            EVENT_CALL_SERVICE, self._requested, event_filter=_temperature_call
+        )
 
         room = self.hass.data.get(_PAUSES, {}).pop(entry_id, None)
         now = dt_util.utcnow()
@@ -397,18 +398,20 @@ class RoomSync:
         if not isinstance(name, str) or name not in self._members:
             return
         self._user_targets.pop(name, None)
-        if (
-            not event.context.user_id
-            or self._paused()
-            or self.isolated(name)
-            or not self._outstanding(name, "temperature")
-        ):
+        if not event.context.user_id or self.isolated(name):
             return
         try:
             target = float(data["temperature"])
         except (KeyError, ValueError, TypeError, OverflowError):
             return
         if not (5 <= target <= 30 or 41 <= target <= 86):
+            return
+        schedule = self._members[name]
+        if not (
+            schedule.active
+            or schedule.expects(target)
+            or (not self._paused() and self._outstanding(name, "temperature"))
+        ):
             return
         # Core can reuse the service context for unrelated MQTT reports
         # over the next five seconds. Require the actual matching state too.
@@ -608,6 +611,16 @@ class RoomSync:
                 for reply in queue:
                     reply.before_away = True
             self._pending[source].pop("temperature", None)
+        # Consume evidence once for both the schedule and the peer filter.
+        # Neither an attribute-only update nor a different target consumes it.
+        explicit = (
+            source in self._user_targets
+            and _available(old)
+            and _available(new)
+            and (reported := _value(new, "temperature")) is not None
+            and not same_target(reported, _value(old, "temperature"))
+            and self._confirmed_edit(source, new, reported)
+        )
         if self._paused():
             local_edit = False
             # A brief opening may end before any ventilation command. Only
@@ -657,7 +670,12 @@ class RoomSync:
                     transition.reset()
                 self._acknowledge_paused(source, old, new)
                 self.pause_for_contact()
-            schedule.observe(old, new, paused=not local_edit or self.waiting(source))
+            schedule.observe(
+                old,
+                new,
+                paused=not local_edit or self.waiting(source),
+                explicit=local_edit and explicit,
+            )
             return set()
         if not _available(old) or not _available(new):
             if source not in self._resume_at and _available(new):
@@ -745,14 +763,31 @@ class RoomSync:
         ):
             self._minimum_until[source] = transition.deadline
         waiting = self.waiting(source) or recovered or stale
-        generated = schedule.observe(old, new, paused=waiting)
+        # A confirmed user choice may equal both valves' pending slot. Preserve
+        # it on the peer only on its own matching reply. Still consume the
+        # mirror ACK below so the choice never bounces back to its origin.
+        shared = bool(
+            replies
+            and not waiting
+            and (origin := replies[0].override_from) is not None
+            and origin in self._members
+            and self._trusted(origin)
+            and not self.isolated(origin)
+            and (target := manual_target(new)) is not None
+            and schedule.shares_override(self._members[origin], target)
+        )
+        generated = schedule.observe(
+            old, new, paused=waiting, explicit=explicit or shared
+        )
         if (
             not stale
             and not self.waiting(source)
             and (manual := _setpoint(new)) is not None
         ):
             self._last_manual[source] = manual
-        return self._mirror(source, old, new, waiting or generated, before)
+        return self._mirror(
+            source, old, new, waiting or generated, before, explicit=explicit
+        )
 
     def release_dials(self, now: datetime) -> None:
         """No Away report followed. Process only the held temperature, once."""
@@ -794,6 +829,7 @@ class RoomSync:
         before: float | None,
         *,
         dial_only: bool = False,
+        explicit: bool = False,
     ) -> set[str]:
         away = new.attributes.get("preset_mode") == "away"
 
@@ -809,8 +845,7 @@ class RoomSync:
             if value is None or _unchanged(key, value, previous):
                 continue
             outstanding = self._outstanding(source, key)
-            explicit = key == "temperature" and self._confirmed_edit(source, new, value)
-            if not explicit and _consume(outstanding, value):
+            if not (key == "temperature" and explicit) and _consume(outstanding, value):
                 if key != "temperature":
                     mode_ack = True
                 continue
@@ -1026,6 +1061,12 @@ class RoomSync:
             # same value. An E1 may answer during the service call itself.
             queue = outstanding.setdefault(value, deque())
             reply = _Reply(dt_util.utcnow() + _ACK_TIMEOUT)
+            if (
+                key == "temperature"
+                and origin != target
+                and self._members[target].shares_override(self._members[origin], value)
+            ):
+                reply.override_from = origin
             queue.append(reply)
             try:
                 await self.hass.services.async_call(

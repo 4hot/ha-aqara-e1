@@ -19,6 +19,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.util.hass_dict import HassKey
 
 from .const import (
     CONF_CLIMATE,
@@ -73,27 +74,6 @@ def track_release_diagnostics(
         yield
 
 
-@callback
-def watch_pending_unload(
-    hass: HomeAssistant, entry: ConfigEntry, uids: Iterable[str | None]
-) -> None:
-    """Cover HA's wait for pending tasks after the regular listeners stop."""
-    if entry.state is not ConfigEntryState.UNLOAD_IN_PROGRESS:
-        return
-    pending = ExitStack()
-    pending.enter_context(track_release_diagnostics(hass, uids))
-    # HA finishes unloading before starting removal. A reload or a plain
-    # unload also reaches this transition, so neither leaves a listener.
-    pending.callback(entry.async_on_state_change(pending.close))
-    if task := asyncio.current_task():
-        # A cancelled unload may never reach the next entry state.
-        def finish(_) -> None:
-            pending.close()
-
-        task.add_done_callback(finish)
-        pending.callback(task.remove_done_callback, finish)
-
-
 def _devices(
     hass: HomeAssistant, uid: str | None, disabling: ConfigEntry | None
 ) -> tuple[str, str] | None:
@@ -123,7 +103,7 @@ def _scheduled(hass: HomeAssistant, record: TemporaryTarget, current: State) -> 
     return matches_target(manual_target(current), record.scheduled_value(hass))
 
 
-def _selector_id(hass: HomeAssistant, source: str) -> tuple[str, str, str] | None:
+def _registry_id(hass: HomeAssistant, source: str) -> tuple[str, str, str] | None:
     """Match the registry identity recorded before the controller stopped."""
     item = er.async_get(hass).async_get(source)
     if not item or item.disabled or not item.device_id:
@@ -166,8 +146,18 @@ class _Probe:
 class _ReleaseLink:
     """One uninterrupted exchange for this E1, including detector restoration."""
 
+    climate_id: tuple[str, str, str] | None = None
+    selector_id: tuple[str, str, str] | None = None
     interrupted: bool = False
     changed: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def matches(self, hass: HomeAssistant, climate: str, source: str) -> bool:
+        return bool(
+            self.climate_id
+            and self.selector_id
+            and self.climate_id == _registry_id(hass, climate)
+            and self.selector_id == _registry_id(hass, source)
+        )
 
     @callback
     def connection(self, online: bool) -> None:
@@ -202,6 +192,66 @@ class _ReleaseLink:
             yield
 
 
+type ReleaseLinks = dict[str | None, _ReleaseLink]
+_UNLOADED = HassKey[dict[str, ReleaseLinks]](f"{DOMAIN}.release_links")
+
+
+def take_release_links(hass: HomeAssistant, entry_id: str) -> ReleaseLinks:
+    """Only removal consumes an interrupted exchange. Reload starts fresh."""
+    return hass.data.get(_UNLOADED, {}).pop(entry_id, {})
+
+
+def watch_release_links(
+    hass: HomeAssistant,
+    listeners: ExitStack,
+    uids: Iterable[str | None],
+    previous: ReleaseLinks | None = None,
+) -> ReleaseLinks:
+    """Observe all members before unload or any per-valve task can yield."""
+    registry = er.async_get(hass)
+    links: ReleaseLinks = {}
+    for uid in uids:
+        climate = uid and registry.async_get_entity_id("climate", "mqtt", uid)
+        source = climate and mqtt_sibling(
+            registry, registry.async_get(climate), "select", "sensor"
+        )
+        if not climate or not source:
+            links[uid] = _ReleaseLink(interrupted=True)
+            continue
+        link = previous.get(uid) if previous else None
+        if link is None:
+            link = _ReleaseLink(_registry_id(hass, climate), _registry_id(hass, source))
+        if not link.matches(hass, climate, source):
+            link.connection(False)
+        links[uid] = link
+        listeners.enter_context(link.watch(hass, climate, source))
+    return links
+
+
+@callback
+def watch_pending_unload(
+    hass: HomeAssistant, entry: ConfigEntry, listeners: ExitStack, links: ReleaseLinks
+) -> None:
+    """Cover HA's wait for pending tasks after the regular listeners stop."""
+    if entry.state is not ConfigEntryState.UNLOAD_IN_PROGRESS:
+        return
+    listeners.enter_context(track_release_diagnostics(hass, links))
+    # HA discards runtime_data before async_remove_entry. Carry only the
+    # per-E1 link state, never a controller, through the pending-task wait.
+    hass.data.setdefault(_UNLOADED, {})[entry.entry_id] = links
+    pending = listeners.pop_all()
+    # HA finishes unloading before starting removal. A reload or a plain
+    # unload also reaches this transition, so neither leaves a listener.
+    pending.callback(entry.async_on_state_change(pending.close))
+    if task := asyncio.current_task():
+        # A cancelled unload may never reach the next entry state.
+        def finish(_) -> None:
+            pending.close()
+
+        task.add_done_callback(finish)
+        pending.callback(task.remove_done_callback, finish)
+
+
 async def _handoff(
     hass: HomeAssistant,
     uid: str | None,
@@ -219,7 +269,7 @@ async def _handoff(
     """Switch probes, then undo only a recognizable temporary intervention."""
     guard = ValveGuard(hass, climate)
     unit = hass.config.units.temperature_unit
-    recipient = _selector_id(hass, source)
+    recipient = _registry_id(hass, source)
     if not recipient or (probe.recipient and probe.recipient != recipient):
         return False
     probe.recipient = recipient
@@ -229,7 +279,7 @@ async def _handoff(
             not link.interrupted
             and mqtt_connected(hass)
             and _devices(hass, uid, disabling) == (climate, source)
-            and _selector_id(hass, source) == recipient
+            and link.matches(hass, climate, source)
         )
 
     def internal() -> bool:
@@ -375,6 +425,7 @@ async def async_disable_room(
     entry: ConfigEntry,
     members: Iterable[tuple[str, Mapping[str, str]]],
     edited: set[str],
+    links: ReleaseLinks,
 ) -> None:
     """Wait for each stopped controller's last write before releasing its valve."""
     controllers = {v.key: v for v in entry.runtime_data.controllers.values()}
@@ -388,6 +439,7 @@ async def async_disable_room(
                 controls.get(CONF_UNIQUE_ID, entry.unique_id),
                 entry.options[CONF_WINDOWS],
                 disabling=entry,
+                links=links,
                 edited=edited,
                 selection=controllers[key].feed.pending,
                 ventilation=controllers[key].windows,
@@ -407,77 +459,83 @@ async def async_release(
     contacts: list[str],
     *,
     edited: set[str],
+    links: ReleaseLinks,
     selection: PendingSelection | None,
     disabling: ConfigEntry | None = None,
     was_disabled: bool = False,
     ventilation: Ventilation | None = None,
     bindings: Mapping | None = None,
 ) -> None:
-    """Leave no listener running once control passes back to the device."""
+    """Restore one E1 under its existing unload or removal monitor."""
     windows, schedule = snapshot_store(hass, key), schedule_store(hass, key)
     climate, source = controls[CONF_CLIMATE], controls[CONF_SELECT]
     if devices := _devices(hass, uid, disabling):
         climate, source = devices
     # Keep the original selector identity even if the exchange is interrupted
     # before _handoff starts, including Disable followed by removal.
-    recipient = _selector_id(hass, source) if devices else None
     memory = recovery_store(hass, key)
-    link = _ReleaseLink()
-    with link.watch(hass, climate, source):
-        if ventilation is not None:
-            await ventilation.async_record_pause()
-        if was_disabled and selection is None:
-            # Read the previous handoff before deleting the E1's recovery data.
-            probe = _Probe.from_disabled(await memory.async_load())
-        else:
-            probe = _Probe(
-                selection.recipient if selection else recipient, selection is not None
-            )
-        if disabling is None:
-            await memory.async_remove()
-        await async_release_detector(
-            hass,
-            key,
-            uid,
-            climate,
-            # Recheck ownership after renames. The handoff independently requires
-            # the very same climate, device and switch registry IDs.
-            lambda: _devices(hass, uid, disabling) is not None,
-            edited=edited,
+    # The room monitor has been watching since before the controller stopped.
+    # A cached internal report is not evidence of an uninterrupted handoff.
+    link = links.get(uid)
+    if link is None:
+        link = _ReleaseLink(interrupted=True)
+    elif not link.matches(hass, climate, source):
+        link.connection(False)
+    if ventilation is not None:
+        await ventilation.async_record_pause()
+    if was_disabled and selection is None:
+        # Read the previous handoff before deleting the E1's recovery data.
+        probe = _Probe.from_disabled(await memory.async_load())
+    else:
+        probe = _Probe(
+            selection.recipient if selection else link.selector_id,
+            selection is not None,
         )
-        saved = record = target = None
+    if disabling is None:
+        await memory.async_remove()
+    await async_release_detector(
+        hass,
+        key,
+        uid,
+        climate,
+        # Recheck ownership after renames. The handoff independently requires
+        # the very same climate, device and switch registry IDs.
+        lambda: _devices(hass, uid, disabling) is not None,
+        edited=edited,
+    )
+    saved = record = target = None
+    confirmed = False
+    try:
+        if data := await windows.async_load():
+            saved = Snapshot.from_store(hass, key, data)
+        if data := await schedule.async_load():
+            record = TemporaryTarget(**data)
+        if saved:
+            target = saved.temperature_for(hass)
+        if record and (not saved or saved.preset == "manual"):
+            target = record.manual_for(hass)
+        if not link.interrupted and _devices(hass, uid, disabling) == (
+            climate,
+            source,
+        ):
+            async with asyncio.timeout(_CONFIRM_SECONDS):
+                confirmed = await _handoff(
+                    hass,
+                    uid,
+                    climate,
+                    source,
+                    contacts,
+                    saved,
+                    record,
+                    target,
+                    disabling,
+                    bindings,
+                    probe,
+                    link,
+                )
+    except (TimeoutError, HomeAssistantError, KeyError, ValueError, TypeError):
+        # Service exception text may itself contain room identifiers and setpoints.
         confirmed = False
-        try:
-            if data := await windows.async_load():
-                saved = Snapshot.from_store(hass, key, data)
-            if data := await schedule.async_load():
-                record = TemporaryTarget(**data)
-            if saved:
-                target = saved.temperature_for(hass)
-            if record and (not saved or saved.preset == "manual"):
-                target = record.manual_for(hass)
-            if not link.interrupted and _devices(hass, uid, disabling) == (
-                climate,
-                source,
-            ):
-                async with asyncio.timeout(_CONFIRM_SECONDS):
-                    confirmed = await _handoff(
-                        hass,
-                        uid,
-                        climate,
-                        source,
-                        contacts,
-                        saved,
-                        record,
-                        target,
-                        disabling,
-                        bindings,
-                        probe,
-                        link,
-                    )
-        except (TimeoutError, HomeAssistantError, KeyError, ValueError, TypeError):
-            # Service exception text may itself contain room identifiers and setpoints.
-            confirmed = False
 
     if disabling is not None:
         previous = await memory.async_load()

@@ -4,7 +4,7 @@
 
 [English](#english) · [Русский](#русский) · [Release notes / Что нового в v0.5.13](releases/v0.5.13.md) · [MIT](LICENSE)
 
-[v0.5.13 · Stable / Стабильная версия](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13) · [t1, t2, t3 · Physical tests / Испытания v0.5.12](docs/physical-tests.md) · [Beta](RELEASING.md#beta) · [v0.5.14-beta.7 · Pre-release / Для тестирования](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.14-beta.7)
+[v0.5.13 · Stable / Стабильная версия](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13) · [t1, t2, t3 · Physical tests / Испытания v0.5.12](docs/physical-tests.md) · [Beta](RELEASING.md#beta) · [v0.5.14-beta.8 · Pre-release / Для тестирования](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.14-beta.8)
 
 Control all the [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqtt.io/devices/SRTS-A01.html) valves in a room through Zigbee2MQTT. Use the temperature where you sit, pause heating when a window opens and set a weekly schedule.
 
@@ -25,7 +25,7 @@ Control all the [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqt
 | Different hours each day | Schedules only the intervals you choose. Outside them, each E1 returns to its last manual setting. |
 | Dashboard | Finds related entities when you select a thermostat. The card controls presets, child lock, valve detection and the room schedule. |
 
-**[Testing v0.5.14-beta.7](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.14-beta.7).** The room remembers pending schedule replies across settings reloads. If a thermostat disconnects while Window detection is being restored, check Repairs before turning heating back on. A confirmed change from Home Assistant can now repeat an earlier synchronized temperature.
+**[Testing v0.5.14-beta.8](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.14-beta.8).** If you set 24 °C in Home Assistant and the earlier schedule reply of 16 °C arrives first, the other valve will not receive that stale target. If a valve disconnects as you disable or remove a room, check Repairs before restarting heating.
 
 **New in v0.5.13.** If the window sensor goes offline after opening, the room waits for confirmed closure even after a settings reload. A reset to 5 °C during a valve fault no longer replaces the target saved for ventilation. The card handles rapid corrections and changes of temperature units.
 
@@ -87,7 +87,7 @@ Opening a window needs no confirmation. The red window and purple calendar show 
 | Разные планы на каждый день | Поддерживает заданную температуру только в выбранные часы. В остальное время каждая E1 возвращается к своей ручной настройке. |
 | Панель управления | Карточка сама находит связанные сущности. На ней можно менять режим, управлять блокировкой, проверкой клапана и графиком комнаты. |
 
-**[Тестовая версия v0.5.14-beta.7](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.14-beta.7).** При перезагрузке настроек комната помнит ожидаемые ответы графика. Если связь оборвалась во время возврата Window detection, перед включением отопления проверьте «Исправления». Через Home Assistant можно повторно выбрать ранее переданную температуру и синхронизировать её с соседней E1.
+**[Тестовая версия v0.5.14-beta.8](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.14-beta.8).** Если вы выбрали в Home Assistant 24 °C, а первым пришёл старый ответ графика 16 °C, он не передастся второй головке. При обрыве связи во время отключения или удаления комнаты проверьте раздел «Исправления» перед включением отопления.
 
 **Новое в v0.5.13.** Если датчик открытого окна пропал из сети, комната ждёт подтверждения закрытия даже после перезагрузки настроек. Сброс до 5 °C при ошибке клапана больше не подменяет температуру для возврата после проветривания. Карточка учитывает быстрые поправки уставки и смену единиц температуры.
 
