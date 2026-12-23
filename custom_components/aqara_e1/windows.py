@@ -19,6 +19,7 @@ from .const import (
     DOMAIN,
 )
 from .discovery import trusted_input
+from .restore_choice import RestoreChoice
 from .setpoints import (
     confirms_target,
     matches_target,
@@ -121,6 +122,9 @@ class Ventilation:
         self._retry_at: datetime | None = None
         self._attempts = 0
         self._unconfirmed = False
+        self._choice = RestoreChoice()
+        self._cancel_choice: Callable[[], None] | None = None
+        entry.async_on_unload(self._stop_choice)
 
     async def async_load(self) -> None:
         """Recover the snapshot. Count only uninterrupted, observed delays."""
@@ -252,8 +256,15 @@ class Ventilation:
             return None
         return Snapshot(state.state, preset, temperature, self.action)
 
+    def _stop_choice(self) -> None:
+        if self._cancel_choice:
+            self._cancel_choice()
+            self._cancel_choice = None
+
     def reset_attempts(self) -> None:
         """Allow another sequence on a new transition or reconnect."""
+        self._stop_choice()
+        self._choice = RestoreChoice()
         self._attempts = 0
         self._retry_at = None
         self._unconfirmed = False
@@ -261,6 +272,10 @@ class Ventilation:
     def manually_resumed(self, state: State | None) -> bool:
         """Respect a manual restart after a confirmed intervention or Disable."""
         saved = self.saved
+        if saved and self.open is False and self._choice.target is not None:
+            # Follow the normal manual-resume path, including a schedule
+            # override. The initial HEAT report may still show the old target.
+            return self._choice.confirmed(state)
         if (
             not saved
             or not (saved.deferred or saved.pause_confirmed)
@@ -380,6 +395,12 @@ class Ventilation:
 
         if not (saved := self.saved):
             return
+        if self._choice.target is not None:
+            # A command is not an acknowledgment. Keep the snapshot while
+            # the E1 answers, without retrying the superseded temperature.
+            if self._retry_at and now >= self._retry_at:
+                self._unconfirmed = True
+            return
         deadline = self.deadline
         unit = self.hass.config.units.temperature_unit
 
@@ -421,6 +442,8 @@ class Ventilation:
             return
         if not self._start_attempt(now):
             return
+        if not self._cancel_choice:
+            self._cancel_choice = self._choice.watch(self.hass, self.climate)
         # Z2M uses one converter for mode and preset. Send individual commands.
         # Re-check the deadline between calls in case a contact reopens.
         if saved.deferred or saved.pause_confirmed:
@@ -428,6 +451,9 @@ class Ventilation:
             # own partial result. Do not treat it as a new decision on retry.
             restoring = replace(saved, deferred=False, pause_confirmed=False)
             await self.store.async_save(asdict(restoring))
+            if self._choice.target is not None:
+                self.saved = restoring
+                return
             if self.hass.states.get(self.climate) is not state or not ready():
                 self.reset_attempts()
                 await self.store.async_save(asdict(saved))
@@ -435,11 +461,15 @@ class Ventilation:
             self.saved = restoring
         if not mode_ok:
             await self._command("set_hvac_mode", hvac_mode=saved.mode)
+        if self._choice.target is not None:
+            return
         if not ready():
             self.reset_attempts()
             return
         if not preset_ok or not mode_ok:
             await self._command("set_preset_mode", preset_mode=saved.preset)
+        if self._choice.target is not None:
+            return
         if ready():
             await self._command("set_temperature", temperature=target)
         else:

@@ -1,4 +1,4 @@
-"""Resolve HA switch commands even when a repeated command changes no state."""
+"""Resolve HA service targets even when a repeated command changes no state."""
 
 from collections.abc import Mapping
 
@@ -19,7 +19,7 @@ def switch_command(data: Mapping) -> bool:
     )
 
 
-async def async_targeted_switches(
+async def async_targeted_entities(
     hass: HomeAssistant, event: Event, names: set[str]
 ) -> set[str]:
     """Restrict the observed command to live candidates selected by Core."""
@@ -27,7 +27,14 @@ async def async_targeted_switches(
         return set()
 
     # EVENT_CALL_SERVICE contains the original data, not the normalized target.
-    data = cv.BASE_ENTITY_SCHEMA(dict(event.data["service_data"]))
+    # Climate calls include the requested temperature alongside the target.
+    data = cv.BASE_ENTITY_SCHEMA(
+        {
+            key: value
+            for key, value in event.data["service_data"].items()
+            if key in cv.ENTITY_SERVICE_FIELDS
+        }
+    )
     selection = target.TargetSelection(data)
     if data.get("entity_id") == ENTITY_MATCH_ALL:
         required = None
@@ -60,3 +67,6 @@ async def async_targeted_switches(
         and state.state != STATE_UNAVAILABLE
         and not state.attributes.get("restored")
     }
+
+
+async_targeted_switches = async_targeted_entities

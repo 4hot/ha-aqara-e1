@@ -240,7 +240,18 @@ def _validate(hass, entry, original, msg):
     removed = set(_members(entry)) - set(selected)
     if entry and not removed.issubset(entry.runtime_data.controllers):
         raise RoomError("unavailable")
-    devices, error = flow._resolve(hass, flow._thermostats(hass), selected, entry, lost)
+    try:
+        schedule = validate_schedule(msg["schedule"])
+    except ValueError as exc:
+        raise RoomError("invalid_schedule") from exc
+    devices, error = flow._resolve(
+        hass,
+        flow._thermostats(hass),
+        selected,
+        entry,
+        lost,
+        schedule_enabled=schedule["enabled"],
+    )
     if error:
         raise RoomError(error)
     for field in _INPUTS:
@@ -260,10 +271,7 @@ def _validate(hass, entry, original, msg):
         )
     except ValueError as exc:
         raise RoomError("invalid_protection") from exc
-    try:
-        values[CONF_SCHEDULE] = validate_schedule(msg["schedule"])
-    except ValueError as exc:
-        raise RoomError("invalid_schedule") from exc
+    values[CONF_SCHEDULE] = schedule
     confirm = sorted([*lost, *original["hidden"]])
     if sorted(msg.get("confirm", [])) != confirm:
         raise RoomError("confirm_removal", entities=confirm)
@@ -305,7 +313,9 @@ async def _schedule(hass, entry, devices, msg):
             return False
         lost = flow._lost_extras(hass, entry, names)
         return (
-            flow._resolve(hass, flow._thermostats(hass), names, entry, lost)[0]
+            flow._resolve(
+                hass, flow._thermostats(hass), names, entry, lost, schedule_enabled=True
+            )[0]
             == devices
         )
 

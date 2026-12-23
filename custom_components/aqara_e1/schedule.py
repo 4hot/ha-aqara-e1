@@ -496,11 +496,9 @@ class ValveSchedule:
         return self._pending_target(value, dt_util.utcnow()) is not None
 
     def shares_override(self, origin: "ValveSchedule", value: float) -> bool:
-        """A mirrored manual choice can match this valve's pending slot target."""
+        """Check that the sender still wants this choice in the same interval."""
         current = self._record
         choice = origin._record
-        # A previous override on this E1 does not disqualify a newer
-        # manual choice. The original slot reply may still be outstanding.
         return bool(
             current
             and choice
@@ -509,7 +507,6 @@ class ValveSchedule:
             and (slot := current_interval(self.plan, dt_util.utcnow()))
             and slot[0] == current.period
             and matches_target(value, choice.manual)
-            and self.expects(value)
         )
 
     def accept_override(self, now: datetime, value: float | None) -> None:
@@ -535,6 +532,7 @@ class ValveSchedule:
         paused: bool,
         *,
         explicit: bool = False,
+        mirrored: bool = False,
     ) -> bool:
         """Filter our own setpoints before sync. Accept a dial edit until the next slot."""
         if (
@@ -566,23 +564,26 @@ class ValveSchedule:
             self._reload_pending and explicit and not paused and previous is not None
         ):
             return True
-        if (target := self._pending_target(value, now)) is not None:
+        # A direct edit or its mirror has its own reply. If it repeats the
+        # slot target, leave the original schedule filter and deadline intact.
+        if not explicit and (target := self._pending_target(value, now)) is not None:
+            if mirrored:
+                return True
             reply = self._expected[target]
-            if reply.repeated and not explicit:
+            if reply.repeated:
                 reply.repeated = False
             else:
                 del self._expected[target]
-            if not explicit:
-                if (
-                    reply.manual is not None
-                    and previous == reply.manual
-                    and not self.active
-                    and not current_interval(self.plan, now)
-                ):
-                    self._correction = _Correction(
-                        value, reply.manual, now + timedelta(minutes=1)
-                    )
-                return True
+            if (
+                reply.manual is not None
+                and previous == reply.manual
+                and not self.active
+                and not current_interval(self.plan, now)
+            ):
+                self._correction = _Correction(
+                    value, reply.manual, now + timedelta(minutes=1)
+                )
+            return True
         if (
             previous is not None
             and target_unit(value) != target_unit(previous)

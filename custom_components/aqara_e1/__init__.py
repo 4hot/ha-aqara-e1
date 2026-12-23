@@ -255,6 +255,7 @@ class E1Controller(DataUpdateCoordinator):
                         or self.recovery.awaiting_native_off()
                         or room.sync.isolated(self.windows.climate)
                         or room.sync.waiting(self.windows.climate)
+                        or room.sync.awaiting_override(self.windows.climate)
                     )
 
                 if room.online() and self.verify_identity(room):

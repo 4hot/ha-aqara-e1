@@ -527,6 +527,28 @@ class RoomSync:
         yield from (guard.until for guard in self._guards.values())
         yield from self._minimum_until.values()
         yield from (self._resume_at.get(name) for name in self._repairs)
+        for replies in self._expected.values():
+            for queue in replies.values():
+                if queue[-1].override_from is not None:
+                    yield queue[-1].deadline
+
+    def awaiting_override(self, member: str) -> bool:
+        """Defer schedule corrections while a newer manual mirror is in flight."""
+        schedule = self._members[member]
+        if not schedule.active:
+            return False
+        for value, queue in self._outstanding(member, "temperature").items():
+            reply = queue[-1]
+            origin = reply.override_from
+            if (
+                origin in self._members
+                and not reply.before_away
+                and self._trusted(origin)
+                and not self.isolated(origin)
+                and schedule.shares_override(self._members[origin], value)
+            ):
+                return True
+        return False
 
     def waiting(self, source: str) -> bool:
         return self._away[source].deadline is not None or source in self._minimum_until
@@ -774,10 +796,15 @@ class RoomSync:
             and self._trusted(origin)
             and not self.isolated(origin)
             and (target := manual_target(new)) is not None
+            and schedule.expects(target)
             and schedule.shares_override(self._members[origin], target)
         )
         generated = schedule.observe(
-            old, new, paused=waiting, explicit=explicit or shared
+            old,
+            new,
+            paused=waiting,
+            explicit=explicit or shared,
+            mirrored=bool(replies),
         )
         if (
             not stale

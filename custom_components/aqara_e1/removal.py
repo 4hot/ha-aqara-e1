@@ -33,6 +33,7 @@ from .discovery import mqtt_sibling, trusted_input
 from .guard import ValveGuard
 from .mqtt_status import mqtt_connected
 from .recovery import recovery_store
+from .restore_choice import RestoreChoice
 from .schedule import TemporaryTarget, manual_target, native_state, schedule_store
 from .setpoints import matches_target, reported_target, within_limits
 from .temperature import PendingSelection
@@ -150,6 +151,7 @@ class _ReleaseLink:
     selector_id: tuple[str, str, str] | None = None
     interrupted: bool = False
     changed: asyncio.Event = field(default_factory=asyncio.Event)
+    choice: RestoreChoice = field(default_factory=RestoreChoice)
 
     def matches(self, hass: HomeAssistant, climate: str, source: str) -> bool:
         return bool(
@@ -177,6 +179,7 @@ class _ReleaseLink:
     def watch(self, hass: HomeAssistant, climate: str, source: str) -> Iterator[None]:
         """Start before the first storage operation. Never re-arm on reconnect."""
         with ExitStack() as listeners:
+            listeners.callback(self.choice.watch(hass, climate))
             listeners.callback(
                 mqtt.async_subscribe_connection_status(hass, self.connection)
             )
@@ -366,6 +369,8 @@ async def _handoff(
         preset = saved.preset if saved else "manual"
 
         def restored() -> bool:
+            if link.choice.target is not None:
+                return link.choice.confirmed(_live(hass, climate))
             return bool(
                 (current := _live(hass, climate))
                 and current.state == "heat"
@@ -401,6 +406,10 @@ async def _handoff(
 
         commands.append(("set_temperature", {"temperature": target}))
         for service, data in commands:
+            if link.choice.target is not None:
+                # A newer request owns this E1. Keep the same bounded wait
+                # for its report, even when HEAT still shows the old target.
+                break
             if not safe():
                 return False
             await hass.services.async_call(
