@@ -742,6 +742,21 @@ describe("Aqara E1 thermostat card", () => {
     });
   }
 
+  for (const mode of ["on", "off", "unavailable"]) {
+    for (const allow of [false, true]) {
+      test(`manual preset, schedule ${mode} confirm ${allow}`, async (t) => {
+        const page = await openCard(t);
+        await report(page, calendar, mode);
+        await requestPreset(page, "away");
+        if (mode !== "off") {
+          assert.deepEqual(await calls(page), []);
+          await (allow ? confirmPreset(page) : cancelPreset(page)).click();
+        }
+        assert.deepEqual(await calls(page), mode === "off" || allow ? [presetCall(t2, "away")] : []);
+      });
+    }
+  }
+
   test("A small dial has room for the warning and a changed sync setting invalidates it", async (t) => {
     const page = await openCard(t, { width: 320 });
     await page.evaluate((id) => card.setConfig({ climate_entity: id, illustration_size: 30 }), t2);
@@ -1443,6 +1458,62 @@ describe("Commands awaiting device reports", () => {
         await report(page, t2, "heat", { temperature: target });
         assert.equal(await page.locator(".e1-power").getAttribute("aria-disabled"), "false");
       });
+    }
+  }
+
+  function temperatureCalls(targets) {
+    return targets.map((temperature) => ["climate", "set_temperature", { temperature }, { entity_id: t2 }]);
+  }
+
+  for (const direction of [1, -1]) {
+    for (const width of [1, 2]) {
+      for (const next of [1, -1]) {
+        test(`reversal ${direction} width ${width} next ${next}`, async (t) => {
+          const page = await openCard(t);
+          const ring = page.locator(".e1-ring");
+          const press = (step) => ring.press(step === 1 ? "ArrowUp" : "ArrowDown");
+          const earlier = Array.from({ length: width }, (_, index) => 23 + (index + 1) * direction * 0.5);
+          const corrected = 23 + (width - 1) * direction * 0.5;
+          for (let i = 0; i < width; i++) await press(direction);
+          await press(-direction);
+          for (const temperature of earlier) await report(page, t2, "heat", { temperature });
+          assert.equal(await ring.getAttribute("aria-valuenow"), String(corrected));
+          await press(next);
+          assert.deepEqual(await calls(page), temperatureCalls([...earlier, corrected, corrected + next * 0.5]));
+        });
+      }
+    }
+
+    for (const complete of [true, false]) {
+      for (const next of [1, -1]) {
+        test(`ring reversal ${direction} complete ${complete} next ${next}`, async (t) => {
+          const page = await openCard(t);
+          const ring = page.locator(".e1-ring");
+          const { x, y, width, height } = await ring.boundingBox();
+          async function turn(step) {
+            const angle = 0.4 * step;
+            await page.mouse.move(x + width / 2, y + height * 0.025);
+            await page.mouse.down();
+            await page.mouse.move(
+              x + width * (0.5 + 0.475 * Math.sin(angle)),
+              y + height * (0.5 - 0.475 * Math.cos(angle)),
+              { steps: 4 },
+            );
+            await page.mouse.up();
+          }
+          for (const step of [direction, direction, -direction]) await turn(step);
+          const corrected = 23 + 0.5 * direction;
+          const targets = [corrected, 23 + direction, corrected];
+          assert.deepEqual(await calls(page), temperatureCalls(targets));
+          for (const temperature of targets.slice(0, complete ? 3 : 2)) {
+            await report(page, t2, "heat", { temperature });
+          }
+          assert.equal(await ring.getAttribute("aria-valuenow"), String(corrected));
+          assert.equal(await page.locator(".e1-power").getAttribute("aria-disabled"), String(!complete));
+          await turn(next);
+          assert.deepEqual(await calls(page), temperatureCalls([...targets, corrected + next * 0.5]));
+        });
+      }
     }
   }
 

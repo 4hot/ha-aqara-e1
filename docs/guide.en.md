@@ -2,9 +2,9 @@
 
 # Aqara E1 for Home Assistant
 
-**User guide · v0.5.13-beta.8** · [MIT license](../LICENSE)
+**User guide · v0.5.13-beta.9** · [MIT license](../LICENSE)
 
-**Pre-release.** To try [v0.5.13-beta.8](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13-beta.8), back up Home Assistant, open **Aqara E1 → Redownload** in HACS, enable pre-releases and select this version. Restart HA. The stable ZIP links below point to v0.5.12. To roll back, select that version in HACS and restart HA again.
+**Pre-release.** To try [v0.5.13-beta.9](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13-beta.9), back up Home Assistant, open **Aqara E1 → Redownload** in HACS, enable pre-releases and select this version. Restart HA. The stable ZIP links below point to v0.5.12. To roll back, select that version in HACS and restart HA again.
 
 Control one or more [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqtt.io/devices/SRTS-A01.html) devices through Zigbee2MQTT. Create one integration entry per room. Its thermostats share temperature sensors, window contacts and a weekly heating schedule. You can also link their target temperatures, heating modes or both. The setup wizard handles this without YAML or separate automations.
 
@@ -106,7 +106,7 @@ Open **Settings → Devices & services → Aqara E1**, choose the gear beside th
 
 **Browser Back and Forward.** When switching between the room editor and the schedule, the editor asks before discarding unsaved changes. Cancel the navigation to keep the draft and the current section. Discarding edits leaves your saved configuration intact. Save your changes before refreshing the page.
 
-**What the editor shows in v0.5.13-beta.8.**
+**What the editor shows in v0.5.13-beta.9.**
 - A contact restored from Home Assistant's saved state has no confirmed reading yet. Wait for a live report before relying on Open or Closed.
 - An assumed Off for the built-in **Schedule** does not confirm that the device has disabled it. Check the switch on each E1 and wait for its report before enabling the room schedule. If the built-in Schedule changes while you reload the editor, check the latest warning before saving. For existing valves, saving an active room schedule turns off a confirmed active built-in program. If its state is uncertain, wait for a live report.
 - If a fresh Off arrives while the editor is loading an older On or unknown state, the editor asks Home Assistant to check again. It keeps your draft. If the warning persists, check the E1’s built-in **Schedule** in Home Assistant and wait for a confirmed state. The check itself never changes a valve setting.
@@ -231,6 +231,8 @@ After a preset or power change, the card waits up to **30 seconds** for the sele
 For a temperature change the card waits up to **6 seconds** for confirmation. While the service call is still in progress the card blocks another step. Once Home Assistant accepts the call, the next step starts at the requested target even if the room briefly disappears and returns for the same E1. For example, after raising 23 to 23.5 °C, the next step up requests 24 °C and a step down requests 23 °C. If the request times out, check the reported target before retrying. Selecting another E1 clears the pending change.
 
 **Quick correction.** You raise the target from 23 to 23.5 °C and immediately set it back to 23 °C. A room sensor update cannot confirm that request. Even if a delayed 23.5 °C report arrives first, the next plus step requests 23.5 °C and the next minus step requests 22.5 °C. The card never repeats a command on its own.
+
+**Repeating a target.** Starting at 23 °C, press +, +, −. The last request is 23.5 °C. If the E1 has only reported the first two steps (23.5 and 24 °C), pressing + again requests 24 °C. The same applies to the dial. If replies are ambiguous, the card waits up to six seconds from the last command, then follows the Home Assistant reading.
 
 The room schedule stays enabled and keeps its intervals. To resume the current interval, turn heating on, select **Manual** and leave the E1's built-in **Schedule** off. Choosing a preset on the card sends no command to the built-in schedule.
 
@@ -398,6 +400,10 @@ The input `number` entity can remain `unknown` because Zigbee2MQTT may not repor
 
 **Before heating resumes.** All selected contacts must confirm that they are closed. A restored or assumed Closed reading (`assumed_state`) cannot end a pause. Wait for a live reading. Check the sensor connection if no update arrives.
 
+**If a window sensor stops reporting.** Even before the opening delay expires, an open window followed by an unknown or unavailable reading can delay recovery after Away or a valve fault. Once all contacts confirm closure, the integration checks which changes are still needed. With no window contacts configured there is no such wait.
+
+**While the window opens.** If the opening delay expires during setup, incomplete calibration or a valve alarm, the integration waits before saving that E1’s target. This keeps a temporary 5 °C reset out of the saved settings. A healthy valve set to 5 °C can still use that temperature. If you turn the valve off while Home Assistant saves its state, before the integration sends the first pause command, closing the window leaves it off.
+
 **If one E1 reports a fault.** That valve waits during setup, incomplete calibration, a valve alarm or loss of an enabled diagnostic. Each other E1 is checked separately. Both the close delay and the 30 seconds following fault clearance must elapse. The timers can overlap. If the schedule changed from 21 to 24 °C while the window was open, no 24 °C command is sent during the fault. The integration checks the contacts and the current interval again before resuming. If you have already resumed heating manually after a confirmed pause, check the selected preset and target.
 
 ![Two open-window indicators and paused calendars, with Away targets of 16 °C and 14 °C.](images/ventilation.png)
@@ -422,6 +428,8 @@ When you select **Disable** on the room entry, the integration asks each reachab
 **When heating cannot be restored safely.** Before each climate command that would undo ventilation or a schedule on disable or removal, the integration checks the enabled E1 diagnostics. If setup is active, calibration is incomplete, a valve alarm is active or an enabled diagnostic cannot be verified, it skips the heating command. Missing optional diagnostics do not block restoration. The built-in sensor and Window detection are handled separately. Open **Settings → System → Repairs**, resolve the valve issue, then check the windows, power, preset and target on that E1. Do not rely on an automatic restart after deletion.
 
 **Immediately after clearing a fault.** Wait for the 30-second pause to end and confirm that all windows are closed before disabling or removing the room. If you proceed earlier, the integration skips the unsafe heating command and leaves details in Repairs. It will not issue a delayed command when the timer expires after removal.
+
+**If the warning clears during removal.** Switching back to the internal sensor may take a few seconds. A warning that clears during this step still triggers the 30-second pause. A successful sensor switch alone does not mean heating has resumed. Check Repairs and the valve before turning it back on.
 
 If a window is open or its state is unknown, the integration leaves the heating paused. **Closing the window while the room is disabled will not restart the heating.** Check **Settings → System → Repairs** for any E1 that needs attention. Verify its sensor selection, preset and target in Zigbee2MQTT. The general log omits the saved heating settings.
 

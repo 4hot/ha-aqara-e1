@@ -18,6 +18,7 @@ const DISPLAY_FIELDS = [
 ];
 const RADIANS_PER_STEP = Math.PI / 12;
 const CONFIRMATION_TIMEOUT = 6000;
+const MAX_PENDING_TARGETS = 64;
 // Wait for an E1 mode report for as long as room sync recognises its acknowledgement.
 const MODE_CONFIRMATION_TIMEOUT = 30_000;
 const HOLD_DELAY = 650;
@@ -1799,7 +1800,13 @@ class AqaraE1Card extends HTMLElement {
       // A room update or an unrelated attribute is not a setpoint report.
       else if (control.target !== pending.reported) {
         pending.reported = control.target;
-        if (pending.value === control.target) this._clearPending();
+        // HA may skip intermediate steps. Match the earliest occurrence so
+        // the first 23.5 in 23.5 → 24 → 23.5 cannot confirm the correction.
+        const index = pending.expected?.indexOf(control.target) ?? -1;
+        if (index >= 0) {
+          pending.expected.splice(0, index + 1);
+          if (!pending.expected.length) this._clearPending();
+        }
       }
     }
     this._render();
@@ -2096,10 +2103,19 @@ class AqaraE1Card extends HTMLElement {
       this._render();
       return;
     }
+    const expected = this._pending ? this._pending.expected : [];
     this._clearPending();
     // A report, timeout or target change can retire this request before
     // callService resolves. Only the current request may block the dial.
-    const pending = { entity: control.entity, value: target, reported: control.target, sending: true };
+    const pending = {
+      entity: control.entity,
+      value: target,
+      reported: control.target,
+      sending: true,
+      // On overflow, wait for the deadline instead of guessing which
+      // occurrence was acknowledged. These are reports to match, never retries.
+      expected: expected && expected.length < MAX_PENDING_TARGETS ? [...expected, target] : null,
+    };
     this._pending = pending;
     this._error = false;
     pending.timer = setTimeout(() => {

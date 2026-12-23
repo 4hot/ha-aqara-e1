@@ -96,6 +96,11 @@ class ValveGuard:
             cancel()
             if self._unsubscribe:
                 self._unsubscribe()
+            # A known fault can clear between unload and the first probe
+            # request. Even an immediate clear needs a full settling period.
+            if self._faults:
+                now = dt_util.utcnow()
+                self._remember_deadline(now, now + _SETTLE)
 
         return stop
 
@@ -186,18 +191,17 @@ class ValveGuard:
         until = (start or now) + _SETTLE
         if until > now and (self.until is None or until > self.until):
             self.until = until
-            # Removal runs after HA discards runtime_data. Carry only the
-            # original deadline, by registry ID so a rename cannot drop it.
-            # Prune expired records without retaining guards or listeners.
-            if item := self._registry.async_get(self.climate):
-                current = self.hass.data.get(_SETTLING, {})
-                self.hass.data[_SETTLING] = {
-                    key: end for key, end in current.items() if end > now
-                }
-                self.hass.data[_SETTLING][item.id] = max(
-                    current.get(item.id, until), until
-                )
+            self._remember_deadline(now, until)
             self._changed(self.climate)
+
+    def _remember_deadline(self, now: datetime, until: datetime) -> None:
+        """Carry the deadline across unload without retaining listeners or guards."""
+        if item := self._registry.async_get(self.climate):
+            current = self.hass.data.get(_SETTLING, {})
+            self.hass.data[_SETTLING] = {
+                key: end for key, end in current.items() if end > now
+            }
+            self.hass.data[_SETTLING][item.id] = max(current.get(item.id, until), until)
 
     def can_restore(self) -> bool:
         """A missing or stale registered diagnostic must not authorize heating."""

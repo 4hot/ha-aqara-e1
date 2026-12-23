@@ -4,7 +4,7 @@
 
 [English](#english) · [Русский](#русский) · [Release notes / Что нового в v0.5.12](releases/v0.5.12.md) · [MIT](LICENSE)
 
-[v0.5.12 · Stable / Стабильная версия](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.12) · [t1, t2, t3 · Physical tests / Испытания](docs/physical-tests.md) · [Beta](RELEASING.md#beta) · [v0.5.13-beta.8 · Pre-release / Для тестирования](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13-beta.8)
+[v0.5.12 · Stable / Стабильная версия](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.12) · [t1, t2, t3 · Physical tests / Испытания](docs/physical-tests.md) · [Beta](RELEASING.md#beta) · [v0.5.13-beta.9 · Pre-release / Для тестирования](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13-beta.9)
 
 Control all the [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqtt.io/devices/SRTS-A01.html) valves in a room through Zigbee2MQTT. Use the temperature where you sit, pause heating when a window opens and set a weekly schedule.
 
@@ -27,7 +27,7 @@ Control all the [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqt
 
 **New in v0.5.12.** Manage the whole room in one editor. See [upgrade instructions](docs/guide.en.md#upgrades), [the five-step wizard](docs/guide.en.md#set-up-a-room), [individual protection rules](docs/guide.en.md#protection-and-recovery) and [all card icons](docs/guide.en.md#controls-and-indicators). Tap the wrench to check what needs attention [after a battery change](docs/guide.en.md#after-a-battery-change). Calibration requires confirmation.
 
-**Testing v0.5.13-beta.8.** An E1 with a valve fault waits before resuming heating after ventilation. A brief window opening preserves the target when leaving Away. This build also handles late temperature and Window detection reports, quick card adjustments and unsaved editor changes. [Pre-release notes](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13-beta.8)
+**Testing v0.5.13-beta.9.** Ventilation waits for reliable valve readings before saving a target and respects a manual Off during the save. Recovery waits for a confirmed window closure. The card remembers the last step when you change direction twice. [Pre-release notes](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13-beta.9)
 
 ### Installation
 
@@ -87,7 +87,7 @@ Opening a window needs no confirmation. The red window and purple calendar show 
 
 **Новое в v0.5.12.** Все настройки комнаты собраны в одном окне. В руководстве описаны [обновление](docs/guide.ru.md#обновление), [пять шагов мастера](docs/guide.ru.md#настройка-комнаты), [защита каждой E1](docs/guide.ru.md#защита-и-восстановление) и [все значки карточки](docs/guide.ru.md#карточка-термостата). [После замены батареек](docs/guide.ru.md#после-замены-батареек) нажмите на ключ и проверьте, нужна ли калибровка. Запуск требует подтверждения.
 
-**Тестовая версия v0.5.13-beta.8.** При ошибке клапана интеграция откладывает возврат отопления после проветривания. Краткое открытие окна сохраняет уставку при выходе из «Не дома». Улучшена обработка запоздалых ответов E1 и Window detection, быстрых правок на карточке и несохранённых изменений в редакторе. [Описание предварительного выпуска](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13-beta.8)
+**Тестовая версия v0.5.13-beta.9.** Перед проветриванием интеграция проверяет состояние клапана и учитывает ручное выключение во время сохранения настроек. Возврат отопления ждёт подтверждения закрытия окна. Карточка запоминает последний шаг при быстрой смене направления. [Описание предварительного выпуска](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13-beta.9)
 
 ### Установка
 

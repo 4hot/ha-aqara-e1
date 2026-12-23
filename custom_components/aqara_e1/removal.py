@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from collections.abc import Iterable, Mapping
+from contextlib import ExitStack
 from dataclasses import asdict, replace
 from math import isfinite
 
@@ -23,7 +24,7 @@ from .const import (
     DOMAIN,
 )
 from .discovery import mqtt_sibling, trusted_input
-from .guard import ready_for_handoff
+from .guard import ValveGuard
 from .schedule import TemporaryTarget, manual_target, native_state, schedule_store
 from .window_detection import async_release_detector, valve_owners
 from .windows import Snapshot, confirmed_closed, snapshot_store
@@ -81,6 +82,7 @@ async def _handoff(
     bindings: Mapping | None,
 ) -> bool:
     """Switch probes, then undo only a recognizable temporary intervention."""
+    guard = ValveGuard(hass, climate)
 
     def available() -> bool:
         return mqtt.is_connected(hass) and _devices(hass, uid, disabling) == (
@@ -91,7 +93,7 @@ async def _handoff(
     def safe() -> bool:
         return (
             available()
-            and ready_for_handoff(hass, climate)
+            and guard.can_restore()
             and (probe := _live(hass, source)) is not None
             and probe.state == "internal"
             and all(
@@ -107,11 +109,16 @@ async def _handoff(
     changed = asyncio.Event()
 
     @callback
-    def report(event) -> None:
+    def report(_) -> None:
         changed.set()
 
-    unsub = async_track_state_change_event(hass, [source, climate, *contacts], report)
-    try:
+    # The room's own guard may have stopped. Observe the full probe exchange
+    # so even a fault that clears in the same reply starts a settling period.
+    with ExitStack() as listeners:
+        listeners.callback(guard.start(report))
+        listeners.callback(
+            async_track_state_change_event(hass, [source, climate, *contacts], report)
+        )
         if probe.state != "internal":
             if probe.state != "external":
                 return False
@@ -204,8 +211,6 @@ async def _handoff(
             await changed.wait()
             changed.clear()
         return safe()
-    finally:
-        unsub()
 
 
 @callback

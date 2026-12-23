@@ -22,6 +22,10 @@ from .const import (
 from .discovery import trusted_input
 
 
+def _reports_open(state: State | None) -> bool:
+    return bool(state and state.state == "on" and not state.attributes.get("restored"))
+
+
 def confirmed_closed(state: State | None) -> bool:
     """An optimistic contact value cannot end a ventilation pause."""
     return bool(
@@ -101,6 +105,7 @@ class Ventilation:
         self._review = False
         self.saved: Snapshot | None = None
         self.open: bool | None = None
+        self.awaiting_close = False
         self.deadline: datetime | None = None
         self._skipped = False
         self._retry_at: datetime | None = None
@@ -172,9 +177,7 @@ class Ventilation:
         if entity_id is not None:
             self._states[entity_id] = state
         states = self._states.values()
-        if any(
-            s and s.state == "on" and not s.attributes.get("restored") for s in states
-        ):
+        if any(map(_reports_open, states)):
             opened = True
         elif all(map(confirmed_closed, states)):
             opened = False
@@ -184,6 +187,10 @@ class Ventilation:
         if opened == self.open:
             return
         self.open = opened
+        # A lost contact cancels the delay, but cannot undo an observed
+        # opening. Keep automatic returns on hold until all contacts close.
+        if opened is not None:
+            self.awaiting_close = opened
         self.deadline = None
         self.reset_attempts()
         self._skipped = False
@@ -211,8 +218,10 @@ class Ventilation:
             return "restoring" if self._attempts else "waiting_close"
         return "idle"
 
-    def _capture(self, state: State) -> Snapshot | None:
+    def _capture(self, state: State | None) -> Snapshot | None:
         """Never replace a missing setpoint with a guessed one."""
+        if not state or state.attributes.get("restored"):
+            return None
         preset = state.attributes.get("preset_mode")
         if state.state == "off" or (self.action == "away" and preset == "away"):
             self._skipped = True
@@ -297,7 +306,7 @@ class Ventilation:
         self,
         now: datetime,
         restore_target: float | None,
-        can_restore: Callable[[], bool],
+        can_intervene: Callable[[], bool],
     ) -> None:
         """Save before changing anything. Clear only on a matching state report."""
         if self.open is None or self._skipped or self._review:
@@ -314,14 +323,30 @@ class Ventilation:
             return
 
         if self.open:
+            # A reset may report the frost minimum while the opening delay
+            # expires. Leave the delay due until the E1 settles.
+            if not can_intervene():
+                return
             if not self.saved:
                 snapshot = self._capture(state)
                 if snapshot is None:
                     return
                 deadline = self.deadline
                 await self.store.async_save(asdict(snapshot))
-                if not self.open or deadline != self.deadline:
-                    # A contact changed while the snapshot was being written.
+                # Until the first command, even a matching Off or Away is
+                # someone else's decision. Discard a superseded snapshot.
+                if (
+                    not self.open
+                    or deadline != self.deadline
+                    or not self._can_write()
+                    or not can_intervene()
+                    or not any(
+                        trusted_input(self.hass, self._bindings, name)
+                        and _reports_open(self.hass.states.get(name))
+                        for name in self.contacts
+                    )
+                    or self._capture(self.hass.states.get(self.climate)) != snapshot
+                ):
                     await self.store.async_remove()
                     return
                 self.saved = snapshot
@@ -351,7 +376,7 @@ class Ventilation:
                 self.open is False
                 and self.deadline == deadline
                 and self._can_write()
-                and can_restore()
+                and can_intervene()
                 and all(
                     trusted_input(self.hass, self._bindings, name)
                     and confirmed_closed(self.hass.states.get(name))

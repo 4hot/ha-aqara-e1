@@ -392,6 +392,41 @@ test("room preview waits for a live contact even when the restored value is unch
   }
 });
 
+for (const forward of [false, true]) {
+  for (const discard of [true, false]) {
+    test(`dirty navigation forward=${forward} discard=${discard}`, async (t) => {
+      const page = await open(t, { schedule: true });
+      const schedule = page.url();
+      const goToRoom = page.locator("#e1-navigation button");
+      const syncMode = page.locator("[name=sync_mode]");
+      await goToRoom.click();
+      await syncMode.waitFor();
+      const room = page.url();
+      if (forward) {
+        await page.goBack();
+        await goToRoom.waitFor();
+        await page.locator("#e1-add").click();
+      } else {
+        await syncMode.check();
+      }
+      const events = [];
+      page.on("dialog", async (dialog) => {
+        events.push(dialog.message());
+        if (discard) await dialog.accept();
+        else await dialog.dismiss();
+      });
+      if (forward) await page.goForward();
+      else await page.goBack();
+      const inRoom = forward === discard;
+      await page.waitForURL(inRoom ? room : schedule);
+      await (inRoom ? syncMode : goToRoom).waitFor();
+      assert.deepEqual(events, ["Discard unsaved changes?"]);
+      assert.equal(await page.evaluate(() => Boolean(editor.dirty)), !discard);
+      assert.equal(await page.evaluate(() => calls.filter((m) => m.type.endsWith("/save")).length), 0);
+    });
+  }
+}
+
 for (const navigation of ["browser-back", "section-prev", "close-stay"]) {
   test("dirty edits and " + navigation, async (t) => {
     const page = await open(t, { schedule: true });

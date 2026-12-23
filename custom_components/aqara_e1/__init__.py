@@ -178,7 +178,7 @@ class E1Controller(DataUpdateCoordinator):
                     boundary = next_boundary(now) if plan["enabled"] else None
                     guard = room.sync.guard(self.windows.climate)
 
-                    def can_restore() -> bool:
+                    def can_intervene() -> bool:
                         return (
                             self.schedule.plan is plan
                             and (boundary is None or dt_util.utcnow() < boundary)
@@ -190,7 +190,7 @@ class E1Controller(DataUpdateCoordinator):
                     held = bool(
                         self.windows.saved
                         and self.windows.open is False
-                        and not can_restore()
+                        and not can_intervene()
                     )
                     if not held and self.windows.manually_resumed(state):
                         self.schedule.accept_override(now, manual_target(state))
@@ -224,7 +224,7 @@ class E1Controller(DataUpdateCoordinator):
                         return
                     if not held:
                         await self.windows.async_update(
-                            now, restore_target, can_restore
+                            now, restore_target, can_intervene
                         )
                 except (HomeAssistantError, TimeoutError) as err:
                     _LOGGER.warning("Window control failed (%s)", type(err).__name__)
@@ -398,7 +398,7 @@ class Room:
             self.stopped
             or not self.connected
             or any(
-                valve.windows.saved is not None or valve.windows.open
+                valve.windows.saved is not None or valve.windows.awaiting_close
                 for valve in self.controllers.values()
                 if not valve._blocked
             )
