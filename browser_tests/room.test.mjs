@@ -796,3 +796,23 @@ for (const move of ["up", "down"]) {
     assert.deepEqual(await order(), end);
   });
 }
+
+for (const language of ["en", "ru", "uk"]) {
+  test(language + " room save checks exactly the new selections from the open draft", async (t) => {
+    const chosen = { "climate.t4": "valve", "sensor.third": "probe", "binary_sensor.w1": "contact" };
+    const page = await open(t, {
+      language,
+      override: { candidate_versions: { ...chosen, "binary_sensor.w2": "other" } },
+    });
+    await page.locator('[name="thermostats"]').selectOption("climate.t4");
+    await page.locator("nav button").nth(1).click();
+    await page.locator('[name="temperature_sensors"]').selectOption("sensor.third");
+    await page.locator("nav button").nth(2).click();
+    await page.locator('[name="windows"]').selectOption("binary_sensor.w1");
+    await page.locator("#e1-save").click();
+    const saved = await page.evaluate(() => calls.filter((m) => m.type === "aqara_e1/room/save"));
+    assert.equal(saved.length, 1);
+    assert.deepEqual(saved[0].candidate_versions, chosen);
+    assert.equal(saved[0].version, "r1");
+  });
+}

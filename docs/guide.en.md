@@ -2,9 +2,9 @@
 
 # Aqara E1 for Home Assistant
 
-**User guide · v0.5.14-beta.8** · [MIT license](../LICENSE)
+**User guide · v0.5.14-beta.9** · [MIT license](../LICENSE)
 
-**[Testing v0.5.14-beta.8](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.14-beta.8).** Back up Home Assistant. Open **Aqara E1** in **Settings → Marketplace** on Core 2026.11 or later, or use **HACS → Aqara E1 → Redownload** on 2026.10.4–2026.10.x. Enable pre-releases and select **v0.5.14-beta.8**. If the version picker is unavailable, use the ZIP attached to the beta release. Restart Home Assistant and refresh the dashboard. The installation links below point to [stable v0.5.13](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13). To roll back, reinstall that version using the same method and restart. Restore the backup if needed.
+**[Testing v0.5.14-beta.9](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.14-beta.9).** Back up Home Assistant. Open **Aqara E1** in **Settings → Marketplace** on Core 2026.11 or later, or use **HACS → Aqara E1 → Redownload** on 2026.10.4–2026.10.x. Enable pre-releases and select **v0.5.14-beta.9**. If the version picker is unavailable, use the ZIP attached to the beta release. Restart Home Assistant and refresh the dashboard. The installation links below point to [stable v0.5.13](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13). To roll back, reinstall that version using the same method and restart. Restore the backup if needed.
 
 Control one or more [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqtt.io/devices/SRTS-A01.html) devices through Zigbee2MQTT. Create one integration entry per room. Its thermostats share temperature sensors, window contacts and a weekly heating schedule. You can also link their target temperatures, heating modes or both. The setup wizard handles this without YAML or separate automations.
 
@@ -27,7 +27,7 @@ Control one or more [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee
 
 ## Installation
 
-See [Upgrades](#upgrades) for the steps to update. [Physical tests on t1, t2 and t3](physical-tests.md#english) cover v0.5.12. Tests for v0.5.14-beta.8 use simulated MQTT reports.
+See [Upgrades](#upgrades) for the steps to update. [Physical tests on t1, t2 and t3](physical-tests.md#english) cover v0.5.12. Tests for v0.5.14-beta.9 use simulated MQTT reports.
 
 Use Home Assistant Core **2026.10.4 or later**. Set up MQTT and Zigbee2MQTT, pair each E1 and check that Home Assistant has discovered it. Enable these MQTT entities for each thermostat.
 
@@ -110,7 +110,11 @@ Open **Settings → Devices & services → Aqara E1**, choose the gear beside th
 
 **Browser Back and Forward.** Before you save, the editor asks before discarding unsaved changes when you switch between the room editor and the schedule. Cancel to keep your draft. Once you select **Save**, the request may already be on its way to Home Assistant. Wait for the result before leaving the editor. Browser navigation cannot cancel a submitted request. If you refresh the page during a save, reopen the room and check the settings.
 
-**What the editor shows in v0.5.14-beta.8.**
+**Saving after the device list changes.** If another room gains a temperature sensor or loses a window contact while you edit the delay, you can still save. If someone changes this room or replaces a selected device, the editor asks you to reload. This also applies to a device you just picked. Reload and verify your selections before saving again. After upgrading, refresh any open editor tabs before you edit.
+
+**Thermostats with the same name.** Suppose two E1s are both called Kitchen. The schedule shows their entity IDs, such as `climate.t2` and `climate.t3`, alongside the name. If one goes offline, the warning identifies which one needs attention. Distinct names stay short.
+
+**What the editor shows in v0.5.14-beta.9.**
 - A contact restored from Home Assistant's saved state has no confirmed reading yet. Wait for a live report before relying on Open or Closed.
 - An assumed Off for the built-in **Schedule** does not confirm that the device has disabled it. Check the switch on each E1 and wait for its report before enabling the room schedule. If the built-in Schedule changes while you reload the editor, check the latest warning before saving. For existing valves, saving an active room schedule turns off a confirmed active built-in program. If its state is uncertain, wait for a live report.
 - If a fresh Off arrives while the editor is loading an older On or unknown state, the editor asks Home Assistant to check again. It keeps your draft. If the warning persists, check the E1’s built-in **Schedule** in Home Assistant and wait for a confirmed state. The check itself never changes a valve setting.
@@ -281,6 +285,8 @@ Two E1s can show different colors if one is off or paused. Check the tooltip if 
 **When two E1s share a target.** If the schedule requests 16 °C and you then select 24 °C in Home Assistant, a delayed 16 °C reply must not send 16 °C to the other E1. This also applies after a retry and when the interval ends. A physical turn to the exact pending target within 60 seconds of the last request may look like a device reply. To make that choice explicit, select it again in Home Assistant.
 
 **If the schedule replies first.** A report of 16 °C may arrive immediately after you choose 24 °C on an E1 in Home Assistant. The integration checks the target you requested on that E1 before sharing it with the other valve. The old reply cannot replace the saved manual temperature. If 24 °C is never confirmed, check both valves before relying on that setting. You can still deliberately select 16 °C in HA. When both valves are waiting for that value and both confirm the manual change, they keep it after the interval ends.
+
+**Choosing the scheduled temperature yourself.** Suppose the schedule requests 16 °C and the second E1 has yet to reply. In Home Assistant you choose 25 °C, both valves confirm it, then you select 16 °C again. With target synchronization on, both valves keep your confirmed 16 °C choice after the interval. A late reply cannot undo a newer confirmed choice. If a valve is offline, check both targets when it reconnects.
 
 **Changing settings while a reply is pending.** Suppose both E1s have confirmed your 24 °C choice. You save a different sensor fallback delay or rename a linked input. A late reply of 16 °C from the schedule still belongs to the original request. Reloading the room keeps the remaining confirmation time for the same thermostat and schedule. It does not restart the timer. This information is held in memory and expires on a full HA restart. A replacement E1 or a changed schedule does not inherit it.
 

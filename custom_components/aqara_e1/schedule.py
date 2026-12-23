@@ -499,9 +499,10 @@ class ValveSchedule:
         """A mirrored manual choice can match this valve's pending slot target."""
         current = self._record
         choice = origin._record
+        # A previous override on this E1 does not disqualify a newer
+        # manual choice. The original slot reply may still be outstanding.
         return bool(
             current
-            and not current.overridden
             and choice
             and choice.overridden
             and choice.period == current.period

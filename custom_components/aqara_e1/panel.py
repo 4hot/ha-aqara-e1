@@ -138,6 +138,7 @@ def _get_room(
         probatio.Required("settings"): object,
         probatio.Required("schedule"): object,
         probatio.Optional("confirm"): [str],
+        probatio.Optional("candidate_versions"): {str: str},
     }
 )
 @websocket_api.require_admin

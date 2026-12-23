@@ -876,6 +876,13 @@ class RoomSync:
                 self._away[source].reset()
         if not changes:
             return set()
+        if "temperature" in changes:
+            # This valve has made a newer choice of its own. Still filter
+            # old mirror echoes, but never let them replace that choice
+            # while the original sender is waiting to catch up.
+            for queue in self._outstanding(source, "temperature").values():
+                for reply in queue:
+                    reply.override_from = None
         for key in changes:
             self._pending[source].pop(key, None)
         peers = set()
