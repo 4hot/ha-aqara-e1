@@ -26,7 +26,7 @@ from .discovery import mqtt_sibling, trusted_input
 from .guard import ready_for_handoff
 from .schedule import TemporaryTarget, manual_target, native_state, schedule_store
 from .window_detection import async_release_detector, valve_owners
-from .windows import Snapshot, snapshot_store
+from .windows import Snapshot, confirmed_closed, snapshot_store
 
 _LOGGER = logging.getLogger(__name__)
 _CONFIRM_SECONDS = 12
@@ -96,8 +96,7 @@ async def _handoff(
             and probe.state == "internal"
             and all(
                 trusted_input(hass, bindings or {}, name)
-                and (s := _live(hass, name))
-                and s.state == "off"
+                and confirmed_closed(hass.states.get(name))
                 for name in contacts
             )
             and (not record or native_state(hass, climate) is False)

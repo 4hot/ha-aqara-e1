@@ -22,6 +22,16 @@ from .const import (
 from .discovery import trusted_input
 
 
+def confirmed_closed(state: State | None) -> bool:
+    """An optimistic contact value cannot end a ventilation pause."""
+    return bool(
+        state
+        and state.state == "off"
+        and not state.attributes.get("restored")
+        and not state.attributes.get("assumed_state")
+    )
+
+
 @dataclass(frozen=True)
 class Snapshot:
     """Original thermostat settings and the intervention made in this cycle."""
@@ -166,9 +176,7 @@ class Ventilation:
             s and s.state == "on" and not s.attributes.get("restored") for s in states
         ):
             opened = True
-        elif all(
-            s and s.state == "off" and not s.attributes.get("restored") for s in states
-        ):
+        elif all(map(confirmed_closed, states)):
             opened = False
         else:
             opened = None
@@ -230,11 +238,11 @@ class Ventilation:
         self._unconfirmed = False
 
     def manually_resumed(self, state: State | None) -> bool:
-        """Respect a manual restart during Disable, before our first retry."""
+        """Respect a manual restart after a confirmed intervention or Disable."""
         saved = self.saved
         if (
             not saved
-            or not saved.deferred
+            or not (saved.deferred or saved.pause_confirmed)
             or self._attempts
             or self.open is not False
             or not state
@@ -286,7 +294,10 @@ class Ventilation:
         )
 
     async def async_update(
-        self, now: datetime, restore_target: float | None = None
+        self,
+        now: datetime,
+        restore_target: float | None,
+        can_restore: Callable[[], bool],
     ) -> None:
         """Save before changing anything. Clear only on a matching state report."""
         if self.open is None or self._skipped or self._review:
@@ -331,6 +342,25 @@ class Ventilation:
 
         if not (saved := self.saved):
             return
+        deadline = self.deadline
+
+        def ready() -> bool:
+            # A contact, timer or fault can change between service calls,
+            # even before its state listener has run.
+            return (
+                self.open is False
+                and self.deadline == deadline
+                and self._can_write()
+                and can_restore()
+                and all(
+                    trusted_input(self.hass, self._bindings, name)
+                    and confirmed_closed(self.hass.states.get(name))
+                    for name in self.contacts
+                )
+            )
+
+        if not ready():
+            return
         mode_ok = state.state == saved.mode
         preset_ok = state.attributes.get("preset_mode") == saved.preset
         target = saved.temperature if restore_target is None else restore_target
@@ -342,26 +372,24 @@ class Ventilation:
             return
         # Z2M uses one converter for mode and preset. Send individual commands.
         # Re-check the deadline between calls in case a contact reopens.
-        deadline = self.deadline
         if saved.deferred or saved.pause_confirmed:
             # From the first restore command onwards a heat report can be our
             # own partial result. Do not treat it as a new decision on retry.
             restoring = replace(saved, deferred=False, pause_confirmed=False)
             await self.store.async_save(asdict(restoring))
-            if (
-                deadline != self.deadline
-                or self.hass.states.get(self.climate) is not state
-                or not self._can_write()
-            ):
+            if self.hass.states.get(self.climate) is not state or not ready():
                 self.reset_attempts()
                 await self.store.async_save(asdict(saved))
                 return
             self.saved = restoring
         if not mode_ok:
             await self._command("set_hvac_mode", hvac_mode=saved.mode)
-        if deadline != self.deadline:
+        if not ready():
+            self.reset_attempts()
             return
         if not preset_ok or not mode_ok:
             await self._command("set_preset_mode", preset_mode=saved.preset)
-        if deadline == self.deadline:
+        if ready():
             await self._command("set_temperature", temperature=target)
+        else:
+            self.reset_attempts()

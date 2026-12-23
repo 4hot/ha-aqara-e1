@@ -1792,11 +1792,15 @@ class AqaraE1Card extends HTMLElement {
     }
     const control = this._temperatureControl;
     if (this._drag && this._drag.control.entity !== control?.entity) this._cancelTurn();
-    if (
-      this._pending &&
-      (this._pending.entity !== control?.entity || this._pending.value === control.target)
-    ) {
-      this._clearPending();
+    const pending = this._pending;
+    if (pending) {
+      if (pending.entity !== control?.entity) this._clearPending();
+      // Reversing a step can request the very value still in HA's cache.
+      // A room update or an unrelated attribute is not a setpoint report.
+      else if (control.target !== pending.reported) {
+        pending.reported = control.target;
+        if (pending.value === control.target) this._clearPending();
+      }
     }
     this._render();
   }
@@ -2095,13 +2099,15 @@ class AqaraE1Card extends HTMLElement {
     this._clearPending();
     // A report, timeout or target change can retire this request before
     // callService resolves. Only the current request may block the dial.
-    const pending = { entity: control.entity, value: target, sending: true };
+    const pending = { entity: control.entity, value: target, reported: control.target, sending: true };
     this._pending = pending;
     this._error = false;
     pending.timer = setTimeout(() => {
       if (this._pending !== pending) return;
       this._clearPending();
-      this._error = 'failed';
+      // Coalesced replies may leave HA at the requested value throughout.
+      // Release the wait at the original deadline, without retrying.
+      if (pending.sending || this._temperatureControl?.target !== pending.value) this._error = 'failed';
       this._render();
     }, CONFIRMATION_TIMEOUT);
     this._render();

@@ -1394,6 +1394,58 @@ describe("Commands awaiting device reports", () => {
     }
   }
 
+  async function linkedRing(t) {
+    const page = await openCard(t);
+    await report(page, calendar, "on", { members: { [t2]: { ...bindings, valve_ref: "e1" } } });
+    return { page, ring: page.locator(".e1-ring") };
+  }
+
+  for (const reverted of [false, true]) {
+    for (const update of ["none", "sensor", "room", "lost-room", "t2-attribute"]) {
+      test("unconfirmed target revert=" + reverted + " update=" + update, async (t) => {
+        const { page, ring } = await linkedRing(t);
+        await page.clock.install();
+        await ring.press("ArrowUp");
+        await stallServices(page);
+        await ring.press(reverted ? "ArrowDown" : "ArrowUp");
+        assert.equal(await page.evaluate(() => requests.length), 1);
+        if (update === "sensor") await report(page, bindings.mean, "21.0");
+        if (update === "room") await report(page, calendar, "on", { sync_mode: true });
+        if (update === "lost-room") await reloadMap(page);
+        if (update === "t2-attribute") await report(page, t2, "heat", { current_temperature: 21 });
+        await ring.press("ArrowUp");
+        const target = reverted ? 23 : 24;
+        assert.deepEqual((await calls(page)).map((c) => c[2].temperature), [23.5, target]);
+        await page.evaluate(() => requests[0].resolve());
+        if (!reverted) await report(page, t2, "heat", { temperature: target });
+        // A reversal with no intermediate report can legitimately end where it began.
+        await page.clock.fastForward(7000);
+        assert.equal(await page.locator(".e1-power").getAttribute("aria-disabled"), "false");
+        assert.ok(await page.locator(".e1-error").isHidden());
+        assert.equal((await calls(page)).length, 2);
+      });
+    }
+  }
+
+  for (const unrelated of [false, true]) {
+    for (const step of ["ArrowUp", "ArrowDown"]) {
+      test("late first report after immediate correction, unrelated=" + unrelated + " " + step, async (t) => {
+        const { page, ring } = await linkedRing(t);
+        await ring.press("ArrowUp");
+        await ring.press("ArrowDown");
+        if (unrelated) await report(page, bindings.mean, "21.0");
+        await report(page, t2, "heat", { temperature: 23.5 });
+        assert.equal(await ring.getAttribute("aria-valuenow"), "23");
+        await ring.press(step);
+        const target = step === "ArrowUp" ? 23.5 : 22.5;
+        assert.deepEqual((await calls(page)).map((c) => c[2].temperature), [23.5, 23, target]);
+        await report(page, t2, "heat", { temperature: 23 });
+        await report(page, t2, "heat", { temperature: target });
+        assert.equal(await page.locator(".e1-power").getAttribute("aria-disabled"), "false");
+      });
+    }
+  }
+
   for (const renamed of [false, true]) {
     for (const field of ["child_lock", "valve_detection"]) {
       test((renamed ? "Renamed" : "Unchanged") + " pending " + field + " command", async (t) => {

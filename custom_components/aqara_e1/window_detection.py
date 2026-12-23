@@ -276,6 +276,7 @@ def _watch_return(
     issue: str,
     climate: str,
     name: str,
+    climate_id: str,
     switch_id: str,
     context: Context,
     valid: Callable[[str], bool],
@@ -325,20 +326,24 @@ def _watch_return(
     @callback
     def renamed(event: Event) -> None:
         """Move just the listeners. Never renew a deadline or resend the command."""
-        nonlocal name, unwatch
+        nonlocal climate, name, unwatch
         if pending.get(issue) is not stop or not event.data.get("old_entity_id"):
             return
+        valve = entities.async_get(climate_id)
         switch = entities.async_get(switch_id)
-        if switch and switch.entity_id != name:
+        if valve and switch and (valve.entity_id, switch.entity_id) != (climate, name):
             unwatch()
-            name = switch.entity_id
+            climate, name = valve.entity_id, switch.entity_id
             unwatch = watch()
             # The first live report under the new name may already be available.
             check()
 
     def watch() -> Callable[[], None]:
-        state = async_track_state_change_event(hass, [name], check)
-        changes = async_track_entity_registry_updated_event(hass, name, renamed)
+        # The detector can acknowledge On before the E1 is online. Recheck
+        # identity, owner and live states when either entity comes back.
+        pair = (climate, name)
+        state = async_track_state_change_event(hass, pair, check)
+        changes = async_track_entity_registry_updated_event(hass, pair, renamed)
 
         def detach() -> None:
             state()
@@ -440,7 +445,14 @@ async def async_release_detector(
 
     context = Context()
     stop = _watch_return(
-        hass, issue, climate, name, data["switch"], context, accept_reply
+        hass,
+        issue,
+        climate,
+        name,
+        data["climate"],
+        data["switch"],
+        context,
+        accept_reply,
     )
     try:
         async with asyncio.timeout(_SEND_SECONDS):

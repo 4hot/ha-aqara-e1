@@ -174,10 +174,28 @@ class E1Controller(DataUpdateCoordinator):
                     if not room.online() or not self.verify_identity(room):
                         return
                     state = self.hass.states.get(self.windows.climate)
-                    if self.windows.manually_resumed(state):
+                    plan = self.schedule.plan
+                    boundary = next_boundary(now) if plan["enabled"] else None
+                    guard = room.sync.guard(self.windows.climate)
+
+                    def can_restore() -> bool:
+                        return (
+                            self.schedule.plan is plan
+                            and (boundary is None or dt_util.utcnow() < boundary)
+                            and guard.can_restore()
+                        )
+
+                    # Check before computing a new schedule interval, then again
+                    # after each await. Never consume a retry during isolation.
+                    held = bool(
+                        self.windows.saved
+                        and self.windows.open is False
+                        and not can_restore()
+                    )
+                    if not held and self.windows.manually_resumed(state):
                         self.schedule.accept_override(now, manual_target(state))
                         await self.windows.async_finish()
-                    held = self.windows.recovery_blocked(state)
+                    held = held or self.windows.recovery_blocked(state)
                     saved = self.windows.saved
                     restore_target = None
                     if (
@@ -193,7 +211,6 @@ class E1Controller(DataUpdateCoordinator):
                     ):
                         # Resolve the current interval before restoring, even when
                         # several scheduled transitions happened with the window open.
-                        plan = self.schedule.plan
                         restore_target = await self.schedule.async_target(
                             now, saved.temperature
                         )
@@ -206,7 +223,9 @@ class E1Controller(DataUpdateCoordinator):
                     if not room.online() or not self.verify_identity(room):
                         return
                     if not held:
-                        await self.windows.async_update(now, restore_target)
+                        await self.windows.async_update(
+                            now, restore_target, can_restore
+                        )
                 except (HomeAssistantError, TimeoutError) as err:
                     _LOGGER.warning("Window control failed (%s)", type(err).__name__)
                 if not room.online() or not self.verify_identity(room):
@@ -630,8 +649,11 @@ class Room:
             for valve in self.controllers.values():
                 valve.windows.observe(entity_id, state)
             if self._sync_paused():
-                # The contact can close before any ventilation command.
-                self.sync.reset(keep_confirmations=True)
+                if any(v.windows.saved is not None for v in self.controllers.values()):
+                    # A real intervention has its own restoration snapshot.
+                    self.sync.reset()
+                else:
+                    self.sync.pause_for_contact()
         else:
             self.temperature.observe(entity_id, state, dt_util.utcnow())
         self._schedule_deadline()

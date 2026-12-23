@@ -8,10 +8,13 @@ from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
+from homeassistant.util.hass_dict import HassKey
 
+from .const import DOMAIN
 from .discovery import mqtt_sibling
 
 _SETTLE = timedelta(seconds=30)
+_SETTLING = HassKey[dict[str, datetime]](f"{DOMAIN}.settling")
 _FAULT = {"setup": "on", "calibrated": "off", "valve_alarm": "on"}
 _SIGNALS = {
     **dict.fromkeys(_FAULT, "binary_sensor"),
@@ -22,9 +25,15 @@ _SIGNALS = {
 
 
 def ready_for_handoff(hass: HomeAssistant, climate: str) -> bool:
-    """Check optional E1 signals even after the room's guard has unloaded."""
+    """Recheck optional E1 signals even after the room's guard has unloaded."""
     registry = er.async_get(hass)
     item = registry.async_get(climate)
+    if (
+        item
+        and (until := hass.data.get(_SETTLING, {}).get(item.id))
+        and dt_util.utcnow() < until
+    ):
+        return False
     for key, fault in _FAULT.items():
         name = mqtt_sibling(registry, item, "binary_sensor", key)
         if not name:
@@ -149,7 +158,7 @@ class ValveGuard:
                 if key not in self._faults:
                     self._faults.add(key)
                     self._changed(self.climate)
-            elif key in self._faults:
+            elif key in self._faults and not state.attributes.get("assumed_state"):
                 self._faults.remove(key)
                 self.hold()
         elif key == "power_outage_count":
@@ -177,7 +186,22 @@ class ValveGuard:
         until = (start or now) + _SETTLE
         if until > now and (self.until is None or until > self.until):
             self.until = until
+            # Removal runs after HA discards runtime_data. Carry only the
+            # original deadline, by registry ID so a rename cannot drop it.
+            # Prune expired records without retaining guards or listeners.
+            if item := self._registry.async_get(self.climate):
+                current = self.hass.data.get(_SETTLING, {})
+                self.hass.data[_SETTLING] = {
+                    key: end for key, end in current.items() if end > now
+                }
+                self.hass.data[_SETTLING][item.id] = max(
+                    current.get(item.id, until), until
+                )
             self._changed(self.climate)
+
+    def can_restore(self) -> bool:
+        """A missing or stale registered diagnostic must not authorize heating."""
+        return not self.blocked() and ready_for_handoff(self.hass, self.climate)
 
     def blocked(self) -> bool:
         """Check live states too: a command can run before a queued callback."""

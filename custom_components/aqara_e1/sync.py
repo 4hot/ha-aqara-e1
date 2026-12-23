@@ -36,7 +36,22 @@ _SERVICES = {
     "temperature": "set_temperature",
 }
 type Value = str | float
-type _Replies = dict[Value, deque[datetime]]
+
+
+@dataclass
+class _Reply:
+    """Entering Away retires earlier targets but does not restart their timers."""
+
+    deadline: datetime
+    before_away: bool = False
+
+
+type _Replies = dict[Value, deque[_Reply]]
+
+
+def _active(replies: _Replies) -> bool:
+    """Only post-Away commands can still affect a pending restore."""
+    return any(not queue[-1].before_away for queue in replies.values())
 
 
 def _consume(replies: _Replies, value: Value) -> bool:
@@ -91,7 +106,7 @@ class _Confirmation:
 
     field: str
     value: Value
-    deadline: datetime
+    reply: _Reply
     previous: Value | None
 
 
@@ -176,13 +191,13 @@ class RoomSync:
             _Confirmation(
                 key,
                 value,
-                deadline,
+                reply,
                 _value(state, key) if _available(state) else previous.get(key),
             )
             for key in self._keys
             if _available(state) or key in previous
-            for value, deadlines in self._outstanding(name, key).items()
-            for deadline in deadlines
+            for value, queue in self._outstanding(name, key).items()
+            for reply in queue
         )
 
     def save_pauses(self, entry_id: str) -> None:
@@ -252,10 +267,10 @@ class RoomSync:
                 # A changed value already present at setup can be an answer
                 # received during the gap. Do not mask a later user edit.
                 for ack in pause.confirmations:
-                    if ack.deadline <= now or ack.field not in self._keys:
+                    if ack.reply.deadline <= now or ack.field not in self._keys:
                         continue
                     replies = self._expected.setdefault((name, ack.field), {})
-                    replies.setdefault(ack.value, deque()).append(ack.deadline)
+                    replies.setdefault(ack.value, deque()).append(ack.reply)
                     self._before_offline.setdefault(name, {})[ack.field] = ack.previous
                 # One observed change can confirm just one of several identical
                 # commands, whether it arrives here or on a later reconnect.
@@ -299,6 +314,16 @@ class RoomSync:
     def schedule_paused(self, member: str) -> bool:
         return self._guards[member].active
 
+    def pause_for_contact(self) -> None:
+        """Stop mirroring immediately without losing an unfinished Away return."""
+        for changes in self._pending.values():
+            changes.clear()
+        for transition in self._away.values():
+            if transition.dial_from:
+                # This might be the first part of a split Away report. Keep
+                # its baseline, but never send a held dial edit after a pause.
+                transition.local_dial = True
+
     def reset(self, *, keep_confirmations: bool = False) -> None:
         """Discard commands, retaining the deadline for a delayed reset report."""
         for changes in self._pending.values():
@@ -320,10 +345,10 @@ class RoomSync:
     def _outstanding(self, member: str, key: str) -> _Replies:
         now = dt_util.utcnow()
         outstanding = self._expected.setdefault((member, key), {})
-        for value, deadlines in list(outstanding.items()):
-            while deadlines and deadlines[0] <= now:
-                deadlines.popleft()
-            if not deadlines:
+        for value, queue in list(outstanding.items()):
+            while queue and queue[0].deadline <= now:
+                queue.popleft()
+            if not queue:
                 del outstanding[value]
         return outstanding
 
@@ -404,15 +429,42 @@ class RoomSync:
         if self.isolated(source):
             schedule.preserve_manual()
             return set()
+        if (
+            _available(old)
+            and _available(new)
+            and _value(new, "preset_mode") == "away"
+            and _value(old, "preset_mode") != "away"
+        ):
+            # A delayed pre-Away reply may still arrive after the return.
+            # It must not block a restore or mask a reset to the minimum.
+            targets = self._outstanding(source, "temperature")
+            targets.pop(new.attributes.get("min_temp"), None)
+            for queue in targets.values():
+                for reply in queue:
+                    reply.before_away = True
+            self._pending[source].pop("temperature", None)
         if self._paused():
             # A brief opening may end before any ventilation command. Only
             # an actual intervention owns temporary Off and Away reports.
             if ventilating:
                 self._minimum_until.pop(source, None)
+                self.reset()
             else:
                 self._paused_minimum(source, old, new)
+                if _available(old) and _available(new):
+                    # A manual edit or a self-recovery during the opening
+                    # delay cancels the return just as it would when closed.
+                    transition.observe(
+                        self.hass,
+                        old,
+                        new,
+                        expected=_value(new, "temperature")
+                        in self._outstanding(source, "temperature"),
+                    )
+                else:
+                    transition.reset()
                 self._acknowledge_paused(source, old, new)
-            self.reset(keep_confirmations=not ventilating)
+                self.pause_for_contact()
             schedule.observe(old, new, paused=True)
             return set()
         if not _available(old) or not _available(new):
@@ -473,14 +525,10 @@ class RoomSync:
         ):
             self._guards[source].hold()
             return set()
-        # A previous dial command may still be unconfirmed. It cannot satisfy
-        # or block a new restore after this valve has actually entered Away.
-        if (
-            _value(new, "preset_mode") == "away"
-            and _value(old, "preset_mode") != "away"
-        ):
-            self._expected.pop((source, "temperature"), None)
-            self._pending[source].pop("temperature", None)
+        replies = self._outstanding(source, "temperature").get(value)
+        stale = bool(
+            replies and replies[0].before_away and value != _value(old, "temperature")
+        )
         recovered = (
             before is not None
             and value == before
@@ -490,9 +538,7 @@ class RoomSync:
             self.hass,
             old,
             new,
-            expected=value in self._outstanding(source, "temperature")
-            or schedule.expects(value)
-            or recovered,
+            expected=bool(replies) or schedule.expects(value) or recovered,
         )
         # A registry rename may reset every queued edit before unloading.
         # Keep the original deadline independently, never the queued command.
@@ -502,9 +548,13 @@ class RoomSync:
             and value == new.attributes.get("min_temp")
         ):
             self._minimum_until[source] = transition.deadline
-        waiting = self.waiting(source) or recovered
+        waiting = self.waiting(source) or recovered or stale
         generated = schedule.observe(old, new, paused=waiting)
-        if not self.waiting(source) and (manual := _setpoint(new)) is not None:
+        if (
+            not stale
+            and not self.waiting(source)
+            and (manual := _setpoint(new)) is not None
+        ):
             self._last_manual[source] = manual
         return self._mirror(source, old, new, waiting or generated, before)
 
@@ -524,9 +574,12 @@ class RoomSync:
             # A mirrored Away command can take longer than the unsolicited
             # split reports. Do not copy its frost target back to the sender.
             if deadlines := self._outstanding(source, "preset_mode").get("away"):
-                transition.deadline = deadlines[-1]
+                transition.deadline = deadlines[-1].deadline
                 continue
+            local = transition.local_dial
             transition.reset()
+            if local:
+                continue
             new = self.hass.states.get(source)
             if not self._paused() and self._trusted(source) and _available(new):
                 self._last_manual[source] = _setpoint(new)
@@ -568,7 +621,7 @@ class RoomSync:
                 # Leaving Away may restore the old target in a separate report
                 # before the new command arrives. Only filter that first value
                 # while a different setpoint is still awaiting confirmation.
-                if skip_temperature or (outstanding and value == before):
+                if skip_temperature or (_active(outstanding) and value == before):
                     continue
             if previous is None or (new.state == "off" and key != "hvac_mode"):
                 continue
@@ -668,13 +721,17 @@ class RoomSync:
         if source in self._repairs:
             return self._repair(source, now)
         transition = self._away[source]
-        if transition.dial_from or not transition.deadline or self.isolated(source):
+        if (
+            transition.dial_from
+            or not transition.deadline
+            or self.isolated(source)
+            or self._paused()
+        ):
             return None
         target = transition.before
         state = self.hass.states.get(source)
         if (
             target is None
-            or self._paused()
             or not _available(state)
             or state.state != "heat"
             or _value(state, "preset_mode") not in ("manual", "auto")
@@ -700,7 +757,7 @@ class RoomSync:
             self._pending[source].setdefault(
                 "temperature", (source, transition.early_target)
             )
-        elif not self._outstanding(source, "temperature"):
+        elif not _active(self._outstanding(source, "temperature")):
             self._pending[source].setdefault("temperature", (source, target))
         return None
 
@@ -711,7 +768,7 @@ class RoomSync:
             if key not in pending:
                 continue
             if self._paused():
-                self.reset(keep_confirmations=True)
+                self.pause_for_contact()
                 return
             origin, value = pending.pop(key)
             if self.isolated(target):
@@ -723,7 +780,7 @@ class RoomSync:
                 pending.clear()
                 return
             outstanding = self._outstanding(target, key)
-            if _value(state, key) == value and not outstanding:
+            if _value(state, key) == value and not _active(outstanding):
                 continue
             if key == "temperature" and not (
                 state.attributes.get("min_temp", -float("inf"))
@@ -738,9 +795,9 @@ class RoomSync:
                 )
             # Register before dispatch, including another command for the
             # same value. An E1 may answer during the service call itself.
-            deadlines = outstanding.setdefault(value, deque())
-            deadline = dt_util.utcnow() + _ACK_TIMEOUT
-            deadlines.append(deadline)
+            queue = outstanding.setdefault(value, deque())
+            reply = _Reply(dt_util.utcnow() + _ACK_TIMEOUT)
+            queue.append(reply)
             try:
                 await self.hass.services.async_call(
                     "climate",
@@ -751,8 +808,8 @@ class RoomSync:
                 )
             except (HomeAssistantError, TimeoutError) as err:
                 # Roll back only this attempt, preserving older replies.
-                if deadlines and deadlines[-1] is deadline:
-                    deadlines.pop()
-                    if not deadlines:
+                if queue and queue[-1] is reply:
+                    queue.pop()
+                    if not queue:
                         del outstanding[value]
                 _LOGGER.warning("Room sync failed for %s (%s)", key, type(err).__name__)

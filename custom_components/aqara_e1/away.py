@@ -42,10 +42,12 @@ class AwayTransition:
     before: float | None = None
     deadline: datetime | None = None
     dial_from: State | None = None
+    local_dial: bool = False
     early_target: float | None = None
 
     def reset(self) -> None:
         self.before = self.deadline = self.dial_from = self.early_target = None
+        self.local_dial = False
 
     def observe(
         self, hass: HomeAssistant, old: State, new: State, *, expected: bool
@@ -81,6 +83,7 @@ class AwayTransition:
                 if self.before is None:
                     self.before = previous
             self.deadline = self.dial_from = None
+            self.local_dial = False
             return
 
         if was_away and (not minimum or self.before is not None):

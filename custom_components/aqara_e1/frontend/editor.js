@@ -1559,6 +1559,7 @@ class RoomSettings {
     url.searchParams.set("entry_id", id);
     url.searchParams.delete("step");
     history.replaceState(history.state, "", url);
+    this.p.editorURL = url;
   }
   mount() {
     const p = this.p,
@@ -1949,7 +1950,7 @@ class RoomSettings {
         if (v !== null) readings.push(v);
         out.textContent = this.p.temperature(v);
       } else {
-        const contact = state?.attributes?.restored ? null : state?.state;
+        const contact = state?.attributes?.restored || state?.attributes?.assumed_state ? null : state?.state;
         out.textContent = contact === "on" ? this.t.open : contact === "off" ? this.t.closed : "—";
       }
     }
@@ -2191,6 +2192,18 @@ class ScheduleEditor extends HTMLElement {
     const entry = params.get("entry_id");
     const isRoom = params.get("room") === "1";
     if (this.entry === entry && !!this.room === isRoom) return;
+    // Same-panel history navigation skips beforeunload. Keep the existing
+    // editor and its revision if the user declines to discard the draft.
+    if (
+      this.entry && this.dirty &&
+      this.editorURL?.pathname === location.pathname && this.editorURL.href !== location.href &&
+      !window.confirm(this.t.discard)
+    ) {
+      history.pushState(null, "", this.editorURL);
+      window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
+      return;
+    }
+    this.editorURL = new URL(location.href);
     const remount = !!this.room || isRoom;
     this.entry = entry;
     const step = Number(params.get("step"));

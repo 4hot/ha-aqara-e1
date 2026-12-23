@@ -62,7 +62,7 @@ function snapshot(entry_id) {
 }
 async function open(
   t,
-  { width = 980, language = "en", step = 0, entry = "room42", error, override = {} } = {},
+  { width = 980, language = "en", step = 0, entry = "room42", error, override = {}, schedule = false } = {},
 ) {
   const page = await browser.newPage({ viewport: { width, height: 820 }, hasTouch: width < 500 });
   page.setDefaultTimeout(3500);
@@ -89,7 +89,8 @@ async function open(
     errors.push(pathname);
     return route.abort();
   });
-  await page.goto("https://ha.example.test/aqara-e1-schedule?entry_id=" + entry + "&room=1&step=" + step);
+  const suffix = schedule ? "" : "&room=1&step=" + step;
+  await page.goto("https://ha.example.test/aqara-e1-schedule?entry_id=" + entry + suffix);
   await page.evaluate(
     ({ data, language, error }) => {
       window.calls = [];
@@ -109,7 +110,8 @@ async function open(
         },
         async callWS(message) {
           calls.push(structuredClone(message));
-          if (message.type === "aqara_e1/room/get") return structuredClone(data);
+          if (message.type === "aqara_e1/room/get" || message.type === "aqara_e1/schedule/get")
+            return structuredClone(data);
           if (message.type !== "aqara_e1/room/save") throw Error("unexpected WS operation");
           if (error) {
             const issue = error;
@@ -135,7 +137,7 @@ async function open(
     },
     { data: { ...snapshot(entry), ...override }, language, error },
   );
-  await page.locator(".room-pane > h2").waitFor();
+  await page.locator(schedule ? "#e1-navigation button" : ".room-pane > h2").waitFor();
   return page;
 }
 
@@ -380,15 +382,62 @@ test("room preview waits for a live contact even when the restored value is unch
   await page.locator('[name="windows"]').selectOption("binary_sensor.w0");
   const output = page.locator('[data-reading="binary_sensor.w0"]');
   for (const [state, expected] of [["off", "Closed"], ["on", "Open"]]) {
-    for (const restored of [true, false]) {
-      await page.evaluate(({ state, restored }) => {
-        hass.states["binary_sensor.w0"] = { state, attributes: { restored } };
+    for (const attributes of [{ restored: true }, {}, { assumed_state: true }, {}]) {
+      await page.evaluate(({ state, attributes }) => {
+        hass.states["binary_sensor.w0"] = { state, attributes };
         editor.hass = hass;
-      }, { state, restored });
-      assert.equal(await output.innerText(), restored ? "—" : expected);
+      }, { state, attributes });
+      assert.equal(await output.innerText(), attributes.restored || attributes.assumed_state ? "—" : expected);
     }
   }
 });
+
+for (const navigation of ["browser-back", "section-prev", "close-stay"]) {
+  test("dirty edits and " + navigation, async (t) => {
+    const page = await open(t, { schedule: true });
+    const scheduleURL = page.url();
+    await page.locator("#e1-navigation button").click();
+    const roomURL = page.url();
+    await page.locator("[name=sync_mode]").check();
+    await page.locator("nav button").nth(1).click();
+    await page.locator("[name=fallback_delay]").press("ArrowRight");
+    if (navigation === "browser-back") {
+      const question = page.waitForEvent("dialog");
+      const back = page.goBack();
+      const dialog = await question;
+      assert.equal(dialog.message(), "Discard unsaved changes?");
+      await dialog.dismiss();
+      await back;
+      await page.waitForURL(roomURL);
+    } else if (navigation === "section-prev") {
+      await page.locator("footer button").first().click();
+    } else {
+      await page.locator("#e1-back").click();
+      await page.locator("dialog button").nth(1).click();
+    }
+    assert.equal(page.url(), roomURL);
+    const check = await page.evaluate(() => ({
+      mode: editor.room?.settings?.sync_mode,
+      delay: editor.room?.settings?.fallback_delay,
+      dirty: editor.dirty,
+      calls: calls.map((msg) => msg.type),
+    }));
+    assert.deepEqual(check, {
+      mode: true, delay: 6, dirty: true, calls: ["aqara_e1/schedule/get", "aqara_e1/room/get"],
+    });
+    if (navigation === "browser-back") {
+      page.once("dialog", (dialog) => dialog.accept());
+      await page.goBack();
+      await page.locator("#e1-navigation button").waitFor();
+      assert.equal(page.url(), scheduleURL);
+      await page.goForward();
+      await page.locator("[name=sync_mode]").waitFor();
+      assert.equal(page.url(), roomURL);
+      assert.ok(!(await page.locator("[name=sync_mode]").isChecked()));
+      assert.equal(await page.evaluate(() => calls.filter((msg) => msg.type.endsWith("/save")).length), 0);
+    }
+  });
+}
 
 test("room preview requires a confirmed native Schedule report before enabling a plan", async (t) => {
   const page = await open(t, { step: 3 });
