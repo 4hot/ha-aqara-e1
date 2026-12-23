@@ -4,7 +4,7 @@ import asyncio
 import logging
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from math import isfinite
 
 from homeassistant.components import mqtt
@@ -36,7 +36,7 @@ from .schedule import TemporaryTarget, manual_target, native_state, schedule_sto
 from .setpoints import matches_target, reported_target, within_limits
 from .temperature import PendingSelection
 from .window_detection import async_release_detector, valve_owners
-from .windows import Snapshot, confirmed_closed, snapshot_store
+from .windows import Snapshot, Ventilation, confirmed_closed, snapshot_store
 
 _LOGGER = logging.getLogger(__name__)
 _CONFIRM_SECONDS = 12
@@ -162,6 +162,46 @@ class _Probe:
         return cls((ids[0], ids[1], ids[2]), receipt.get("confirmed") is not True)
 
 
+@dataclass(slots=True)
+class _ReleaseLink:
+    """One uninterrupted exchange for this E1, including detector restoration."""
+
+    interrupted: bool = False
+    changed: asyncio.Event = field(default_factory=asyncio.Event)
+
+    @callback
+    def connection(self, online: bool) -> None:
+        if not online:
+            self.interrupted = True
+            self.changed.set()
+
+    @callback
+    def report(self, event) -> None:
+        # Either MQTT entity can replay old values on the next online event
+        # without the broker connection itself ever dropping.
+        state = event.data.get("new_state")
+        if not state or state.state == STATE_UNAVAILABLE:
+            self.connection(False)
+
+    @contextmanager
+    def watch(self, hass: HomeAssistant, climate: str, source: str) -> Iterator[None]:
+        """Start before the first storage operation. Never re-arm on reconnect."""
+        with ExitStack() as listeners:
+            listeners.callback(
+                mqtt.async_subscribe_connection_status(hass, self.connection)
+            )
+            listeners.callback(
+                async_track_state_change_event(hass, [climate, source], self.report)
+            )
+            if not mqtt_connected(hass) or any(
+                not (state := _live(hass, name, allow_assumed=True))
+                or state.state == STATE_UNAVAILABLE
+                for name in (climate, source)
+            ):
+                self.connection(False)
+            yield
+
+
 async def _handoff(
     hass: HomeAssistant,
     uid: str | None,
@@ -174,6 +214,7 @@ async def _handoff(
     disabling: ConfigEntry | None,
     bindings: Mapping | None,
     probe: _Probe,
+    link: _ReleaseLink,
 ) -> bool:
     """Switch probes, then undo only a recognizable temporary intervention."""
     guard = ValveGuard(hass, climate)
@@ -182,11 +223,10 @@ async def _handoff(
     if not recipient or (probe.recipient and probe.recipient != recipient):
         return False
     probe.recipient = recipient
-    interrupted = False
 
     def available() -> bool:
         return (
-            not interrupted
+            not link.interrupted
             and mqtt_connected(hass)
             and _devices(hass, uid, disabling) == (climate, source)
             and _selector_id(hass, source) == recipient
@@ -219,26 +259,12 @@ async def _handoff(
     # request. Neither that reversal nor a second release proves delivery.
     switching = state.state == "external" or probe.require_report
     probe.confirmed = not switching and _reported(state, "internal")
-    changed = asyncio.Event()
-
-    @callback
-    def connection(online: bool) -> None:
-        nonlocal interrupted
-        if not online:
-            interrupted = True
-            probe.confirmed = False
-            changed.set()
+    changed = link.changed
 
     @callback
     def report(event) -> None:
-        name = event.data["entity_id"]
-        new = event.data.get("new_state")
-        # A device availability cycle can replay external and then internal
-        # while HA stays connected to MQTT. Invalidate this whole exchange.
-        if name in (source, climate) and (not new or new.state == STATE_UNAVAILABLE):
-            connection(False)
-        elif name == source:
-            if not _reported(new, "internal"):
+        if event.data["entity_id"] == source:
+            if not _reported(event.data.get("new_state"), "internal"):
                 probe.confirmed = False
             elif _reported(event.data.get("old_state"), "external") and available():
                 probe.confirmed = True
@@ -248,7 +274,6 @@ async def _handoff(
     # so even a fault that clears in the same reply starts a settling period.
     with ExitStack() as listeners:
         listeners.callback(guard.start(lambda _: changed.set()))
-        listeners.callback(mqtt.async_subscribe_connection_status(hass, connection))
         listeners.callback(
             async_track_state_change_event(hass, [source, climate, *contacts], report)
         )
@@ -356,7 +381,6 @@ async def async_disable_room(
 
     async def disable(key: str, controls: Mapping[str, str]) -> None:
         async with controllers[key]._lock:
-            await controllers[key].windows.async_record_pause()
             await async_release(
                 hass,
                 key,
@@ -366,6 +390,7 @@ async def async_disable_room(
                 disabling=entry,
                 edited=edited,
                 selection=controllers[key].feed.pending,
+                ventilation=controllers[key].windows,
                 bindings=entry.options.get(CONF_INPUT_BINDINGS),
             )
 
@@ -385,6 +410,7 @@ async def async_release(
     selection: PendingSelection | None,
     disabling: ConfigEntry | None = None,
     was_disabled: bool = False,
+    ventilation: Ventilation | None = None,
     bindings: Mapping | None = None,
 ) -> None:
     """Leave no listener running once control passes back to the device."""
@@ -392,64 +418,73 @@ async def async_release(
     climate, source = controls[CONF_CLIMATE], controls[CONF_SELECT]
     if devices := _devices(hass, uid, disabling):
         climate, source = devices
-    # A disabled entry has no running controller. Read its last handoff
-    # before clearing the existing per-valve recovery data on deletion.
+    # Keep the original selector identity even if the exchange is interrupted
+    # before _handoff starts, including Disable followed by removal.
+    recipient = _selector_id(hass, source) if devices else None
     memory = recovery_store(hass, key)
-    if was_disabled and selection is None:
-        probe = _Probe.from_disabled(await memory.async_load())
-    else:
-        probe = _Probe(
-            selection.recipient if selection else None, selection is not None
+    link = _ReleaseLink()
+    with link.watch(hass, climate, source):
+        if ventilation is not None:
+            await ventilation.async_record_pause()
+        if was_disabled and selection is None:
+            # Read the previous handoff before deleting the E1's recovery data.
+            probe = _Probe.from_disabled(await memory.async_load())
+        else:
+            probe = _Probe(
+                selection.recipient if selection else recipient, selection is not None
+            )
+        if disabling is None:
+            await memory.async_remove()
+        await async_release_detector(
+            hass,
+            key,
+            uid,
+            climate,
+            # Recheck ownership after renames. The handoff independently requires
+            # the very same climate, device and switch registry IDs.
+            lambda: _devices(hass, uid, disabling) is not None,
+            edited=edited,
         )
-    if disabling is None:
-        await memory.async_remove()
-    await async_release_detector(
-        hass,
-        key,
-        uid,
-        climate,
-        # Recheck ownership after renames. The handoff independently requires
-        # the very same climate, device and switch registry IDs.
-        lambda: _devices(hass, uid, disabling) is not None,
-        edited=edited,
-    )
-    saved = record = target = None
-    confirmed = False
-    try:
-        if data := await windows.async_load():
-            saved = Snapshot.from_store(hass, key, data)
-        if data := await schedule.async_load():
-            record = TemporaryTarget(**data)
-        if saved:
-            target = saved.temperature_for(hass)
-        if record and (not saved or saved.preset == "manual"):
-            target = record.manual_for(hass)
-        if devices := _devices(hass, uid, disabling):
-            climate, source = devices
-            async with asyncio.timeout(_CONFIRM_SECONDS):
-                confirmed = await _handoff(
-                    hass,
-                    uid,
-                    climate,
-                    source,
-                    contacts,
-                    saved,
-                    record,
-                    target,
-                    disabling,
-                    bindings,
-                    probe,
-                )
-    except (TimeoutError, HomeAssistantError, KeyError, ValueError, TypeError):
-        # Service exception text may itself contain room identifiers and setpoints.
+        saved = record = target = None
         confirmed = False
+        try:
+            if data := await windows.async_load():
+                saved = Snapshot.from_store(hass, key, data)
+            if data := await schedule.async_load():
+                record = TemporaryTarget(**data)
+            if saved:
+                target = saved.temperature_for(hass)
+            if record and (not saved or saved.preset == "manual"):
+                target = record.manual_for(hass)
+            if not link.interrupted and _devices(hass, uid, disabling) == (
+                climate,
+                source,
+            ):
+                async with asyncio.timeout(_CONFIRM_SECONDS):
+                    confirmed = await _handoff(
+                        hass,
+                        uid,
+                        climate,
+                        source,
+                        contacts,
+                        saved,
+                        record,
+                        target,
+                        disabling,
+                        bindings,
+                        probe,
+                        link,
+                    )
+        except (TimeoutError, HomeAssistantError, KeyError, ValueError, TypeError):
+            # Service exception text may itself contain room identifiers and setpoints.
+            confirmed = False
 
     if disabling is not None:
         previous = await memory.async_load()
         data = dict(previous) if isinstance(previous, dict) else {}
         data["handoff"] = {
             "recipient": list(probe.recipient) if probe.recipient else None,
-            "confirmed": probe.confirmed,
+            "confirmed": probe.confirmed and not link.interrupted,
         }
         await memory.async_save(data)
 

@@ -29,7 +29,7 @@ from .discovery import mqtt_sibling
 from .guard import ValveGuard
 from .mqtt_status import mqtt_connected
 from .protection import member_policy, protection_options
-from .schedule import native_state
+from .schedule import PendingSchedule, ValveSchedule, native_state
 from .switch_targets import async_targeted_switches, switch_command
 from .temperature import PendingSelection, ProbeDelay, TemperatureFeed
 from .window_detection import FIELD, PendingOff, WindowOverride
@@ -58,6 +58,7 @@ class _Reload:
     detector: PendingOff | None
     selection: PendingSelection | None
     probe: ProbeDelay | None
+    schedule: PendingSchedule | None
 
 
 _RELOAD = HassKey[dict[str, dict[str, _Reload]]](f"{DOMAIN}.switch_confirmations")
@@ -69,12 +70,14 @@ def take_confirmations(hass: HomeAssistant, entry_id: str) -> dict[str, _Reload]
 
 
 def save_confirmations(
-    hass: HomeAssistant, entry_id: str, valves: Iterable["ValveRecovery"]
+    hass: HomeAssistant,
+    entry_id: str,
+    valves: Iterable[tuple["ValveRecovery", ValveSchedule]],
 ) -> None:
     """Retain only live expectations across a room reload in this HA process."""
     now = dt_util.utcnow()
     pending = {}
-    for valve in valves:
+    for valve, schedule in valves:
         requests = {
             field: request
             for field, request in valve._requests.items()
@@ -85,8 +88,11 @@ def save_confirmations(
             detector = None
         selection = valve.feed.pending
         probe = valve.feed.probe if valve.feed.cooling_down(now) else None
-        if requests or detector or selection or probe:
-            pending[valve.detector.key] = _Reload(requests, detector, selection, probe)
+        replies = schedule.pending_replies(now)
+        if requests or detector or selection or probe or replies:
+            pending[valve.detector.key] = _Reload(
+                requests, detector, selection, probe, replies
+            )
     if pending:
         hass.data.setdefault(_RELOAD, {})[entry_id] = pending
 

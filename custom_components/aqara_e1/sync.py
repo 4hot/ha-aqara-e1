@@ -7,8 +7,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TypeGuard
 
-from homeassistant.const import UnitOfTemperature
-from homeassistant.core import HomeAssistant, State
+from homeassistant.const import EVENT_CALL_SERVICE, UnitOfTemperature
+from homeassistant.core import Event, HomeAssistant, State, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
@@ -129,6 +129,20 @@ def _setpoint(state: State | None) -> float | None:
 
 
 @dataclass(frozen=True)
+class _UserTarget:
+    """Evidence for a direct HA edit, never a command to send on its own."""
+
+    context_id: str
+    target: float
+    until: datetime
+
+
+@callback
+def _temperature_call(data: Mapping) -> bool:
+    return data["domain"] == "climate" and data["service"] == "set_temperature"
+
+
+@dataclass(frozen=True)
 class _Confirmation:
     """A match for an already issued command, never an instruction to resend."""
 
@@ -195,6 +209,7 @@ class RoomSync:
             member: {} for member in members
         }
         self._expected: dict[tuple[str, str], _Replies] = {}
+        self._user_targets: dict[str, _UserTarget] = {}
         # A whole-degree display may not change when moving back from a
         # half step. Keep this hint only for deduplicating peer commands.
         self._rounded_steps: dict[str, float] = {}
@@ -285,6 +300,7 @@ class RoomSync:
 
     def _discard_edits(self, name: str, *, keep_confirmations: bool = False) -> None:
         """Cancel both directions, including edits queued behind a peer lock."""
+        self._user_targets.pop(name, None)
         self._pending[name].clear()
         self._rounded_steps.pop(name, None)
         for pending in self._pending.values():
@@ -310,6 +326,11 @@ class RoomSync:
             self._minimum_until.pop(name, None)
             self._members[name].preserve_manual()
             changed(name)
+
+        if "temperature" in self._keys and len(self._members) > 1:
+            yield self.hass.bus.async_listen(
+                EVENT_CALL_SERVICE, self._requested, event_filter=_temperature_call
+            )
 
         room = self.hass.data.get(_PAUSES, {}).pop(entry_id, None)
         now = dt_util.utcnow()
@@ -366,6 +387,52 @@ class RoomSync:
                     self._last_manual[name] = pause.manual
             yield guard.start(isolate, diagnostic)
 
+    @callback
+    def _requested(self, event: Event) -> None:
+        """Disambiguate a direct user choice that matches an outstanding echo."""
+        data = event.data["service_data"]
+        name = data.get("entity_id")
+        if isinstance(name, list) and len(name) == 1:
+            name = name[0]
+        if not isinstance(name, str) or name not in self._members:
+            return
+        self._user_targets.pop(name, None)
+        if (
+            not event.context.user_id
+            or self._paused()
+            or self.isolated(name)
+            or not self._outstanding(name, "temperature")
+        ):
+            return
+        try:
+            target = float(data["temperature"])
+        except (KeyError, ValueError, TypeError, OverflowError):
+            return
+        if not (5 <= target <= 30 or 41 <= target <= 86):
+            return
+        # Core can reuse the service context for unrelated MQTT reports
+        # over the next five seconds. Require the actual matching state too.
+        self._user_targets[name] = _UserTarget(
+            event.context.id, target, dt_util.utcnow() + timedelta(seconds=5)
+        )
+
+    def _confirmed_edit(self, source: str, new: State, value: Value) -> bool:
+        """A new user choice may intentionally repeat an older mirrored value."""
+        edit = self._user_targets.get(source)
+        if not edit:
+            return False
+        if dt_util.utcnow() > edit.until:
+            self._user_targets.pop(source)
+            return False
+        if (
+            new.context.id != edit.context_id
+            or not new.context.user_id
+            or not confirms_target(value, edit.target)
+        ):
+            return False
+        del self._user_targets[source]
+        return True
+
     def guard(self, member: str) -> ValveGuard:
         """Share the same validated diagnostics with settings recovery."""
         return self._guards[member]
@@ -389,6 +456,7 @@ class RoomSync:
 
     def pause_for_contact(self) -> None:
         """Stop mirroring immediately without losing an unfinished Away return."""
+        self._user_targets.clear()
         self._rounded_steps.clear()
         for changes in self._pending.values():
             changes.clear()
@@ -400,6 +468,7 @@ class RoomSync:
 
     def reset(self, *, keep_confirmations: bool = False) -> None:
         """Discard commands, retaining the deadline for a delayed reset report."""
+        self._user_targets.clear()
         self._rounded_steps.clear()
         for changes in self._pending.values():
             changes.clear()
@@ -740,7 +809,8 @@ class RoomSync:
             if value is None or _unchanged(key, value, previous):
                 continue
             outstanding = self._outstanding(source, key)
-            if _consume(outstanding, value):
+            explicit = key == "temperature" and self._confirmed_edit(source, new, value)
+            if not explicit and _consume(outstanding, value):
                 if key != "temperature":
                     mode_ack = True
                 continue

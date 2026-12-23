@@ -308,7 +308,18 @@ class _Expected:
 
     deadline: datetime
     repeated: bool
+    plan: dict
     manual: float | None = None
+
+
+@dataclass(frozen=True)
+class PendingSchedule:
+    """Live reply filters for a room reload, never persisted or replayed."""
+
+    identity: tuple[str, str, str]
+    replies: dict[float, _Expected]
+    waiting: float | None
+    user_edit: tuple[str, datetime] | None
 
 
 @dataclass(frozen=True)
@@ -327,10 +338,17 @@ class ValveSchedule:
         self.hass = hass
         self.climate = climate
         self.plan = plan
+        item = er.async_get(hass).async_get(climate)
+        self._identity = (
+            (item.id, item.unique_id, item.device_id)
+            if item and item.platform == "mqtt" and item.device_id
+            else None
+        )
         self._store = schedule_store(hass, key)
         self._record: TemporaryTarget | None = None
         self._persisted: TemporaryTarget | None = None
         self._interrupted = False
+        self._reload_pending = False
         self.resume_at: datetime | None = None
         self._expected: dict[float, _Expected] = {}
         self._user_edit: tuple[str, datetime] | None = None
@@ -369,14 +387,52 @@ class ValveSchedule:
             self._record = self._persisted = TemporaryTarget(**data)
             self.interrupted()
 
+    def pending_replies(self, now: datetime) -> PendingSchedule | None:
+        """Freeze only unexpired replies from this plan before names may change."""
+        if not self._identity:
+            return None
+        replies = {
+            value: replace(reply)
+            for value, reply in self._expected.items()
+            if now <= reply.deadline and reply.plan == self.plan
+        }
+        if not replies:
+            return None
+        return PendingSchedule(
+            self._identity,
+            replies,
+            self._last_request if self._retry else None,
+            self._user_edit if self._user_edit and now <= self._user_edit[1] else None,
+        )
+
+    def resume_replies(self, pending: PendingSchedule | None) -> None:
+        """Renames keep the registry binding. Replacements or changed plans do not."""
+        if not pending or pending.identity != self._identity:
+            return
+        now = dt_util.utcnow()
+        self._expected = {
+            value: reply
+            for value, reply in pending.replies.items()
+            if now <= reply.deadline and reply.plan == self.plan
+        }
+        if self._expected:
+            self._reload_pending = self._interrupted
+            self._user_edit = pending.user_edit
+        # A reload cannot restart the wait or cause an early second send.
+        if pending.waiting is not None and pending.waiting in self._expected:
+            self._last_request = pending.waiting
+            self._retry = self._expected[pending.waiting].deadline
+
     def interrupted(self) -> None:
         """Check the next live target before replaying a stored manual value."""
         self._clear_corrections()
         self._interrupted = self.active
+        self._reload_pending = False
         self.resume_at = None
 
     def _finish_gap(self) -> None:
         self._interrupted = False
+        self._reload_pending = False
         self.resume_at = None
 
     def _clear_corrections(self) -> None:
@@ -481,10 +537,6 @@ class ValveSchedule:
             if self._pending(v, reply.deadline, now)
         }
         self._correction = None
-        if self._interrupted:
-            # Availability can expose a cached target first. Never mirror
-            # the following correction to other E1s.
-            return True
         # Core can reuse a service context on MQTT updates for five
         # seconds. Only the first target change carries the user's intent.
         user = new.context.user_id is not None and not (
@@ -492,6 +544,13 @@ class ValveSchedule:
             and self._user_edit[0] == new.context.id
             and now <= self._user_edit[1]
         )
+        # Cached reports still need the normal reconnect grace period. A
+        # fresh HA edit during a room reload can supersede an inherited
+        # request immediately, including an explicit choice of that value.
+        if self._interrupted and not (
+            self._reload_pending and user and not paused and previous is not None
+        ):
+            return True
         if user:
             self._user_edit = (new.context.id, now + timedelta(seconds=5))
         if (target := self._pending_target(value, now)) is not None:
@@ -700,7 +759,7 @@ class ValveSchedule:
         )
         self._last_request = target
         self._retry = now + timedelta(minutes=1)
-        self._expected[target] = _Expected(self._retry, repeated)
+        self._expected[target] = _Expected(self._retry, repeated, plan)
         await self.hass.services.async_call(
             "climate",
             "set_temperature",

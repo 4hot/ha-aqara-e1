@@ -2,9 +2,9 @@
 
 # Aqara E1 for Home Assistant
 
-**User guide · v0.5.14-beta.6** · [MIT license](../LICENSE)
+**User guide · v0.5.14-beta.7** · [MIT license](../LICENSE)
 
-**[Testing v0.5.14-beta.6](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.14-beta.6).** Back up Home Assistant. Open **Aqara E1** in **Settings → Marketplace** on Core 2026.11 or later, or use **HACS → Aqara E1 → Redownload** on 2026.10.4–2026.10.x. Enable pre-releases and select **v0.5.14-beta.6**. If the version picker is unavailable, use the ZIP attached to the beta release. Restart Home Assistant and refresh the dashboard. The installation links below point to [stable v0.5.13](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13). To roll back, reinstall that version using the same method and restart. Restore the backup if needed.
+**[Testing v0.5.14-beta.7](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.14-beta.7).** Back up Home Assistant. Open **Aqara E1** in **Settings → Marketplace** on Core 2026.11 or later, or use **HACS → Aqara E1 → Redownload** on 2026.10.4–2026.10.x. Enable pre-releases and select **v0.5.14-beta.7**. If the version picker is unavailable, use the ZIP attached to the beta release. Restart Home Assistant and refresh the dashboard. The installation links below point to [stable v0.5.13](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13). To roll back, reinstall that version using the same method and restart. Restore the backup if needed.
 
 Control one or more [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqtt.io/devices/SRTS-A01.html) devices through Zigbee2MQTT. Create one integration entry per room. Its thermostats share temperature sensors, window contacts and a weekly heating schedule. You can also link their target temperatures, heating modes or both. The setup wizard handles this without YAML or separate automations.
 
@@ -27,7 +27,7 @@ Control one or more [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee
 
 ## Installation
 
-See [Upgrades](#upgrades) for the steps to update. [Physical tests on t1, t2 and t3](physical-tests.md#english) cover v0.5.12. Tests for v0.5.14-beta.6 use simulated MQTT reports.
+See [Upgrades](#upgrades) for the steps to update. [Physical tests on t1, t2 and t3](physical-tests.md#english) cover v0.5.12. Tests for v0.5.14-beta.7 use simulated MQTT reports.
 
 Use Home Assistant Core **2026.10.4 or later**. Set up MQTT and Zigbee2MQTT, pair each E1 and check that Home Assistant has discovered it. Enable these MQTT entities for each thermostat.
 
@@ -110,7 +110,7 @@ Open **Settings → Devices & services → Aqara E1**, choose the gear beside th
 
 **Browser Back and Forward.** Before you save, the editor asks before discarding unsaved changes when you switch between the room editor and the schedule. Cancel to keep your draft. Once you select **Save**, the request may already be on its way to Home Assistant. Wait for the result before leaving the editor. Browser navigation cannot cancel a submitted request. If you refresh the page during a save, reopen the room and check the settings.
 
-**What the editor shows in v0.5.14-beta.6.**
+**What the editor shows in v0.5.14-beta.7.**
 - A contact restored from Home Assistant's saved state has no confirmed reading yet. Wait for a live report before relying on Open or Closed.
 - An assumed Off for the built-in **Schedule** does not confirm that the device has disabled it. Check the switch on each E1 and wait for its report before enabling the room schedule. If the built-in Schedule changes while you reload the editor, check the latest warning before saving. For existing valves, saving an active room schedule turns off a confirmed active built-in program. If its state is uncertain, wait for a live report.
 - If a fresh Off arrives while the editor is loading an older On or unknown state, the editor asks Home Assistant to check again. It keeps your draft. If the warning persists, check the E1’s built-in **Schedule** in Home Assistant and wait for a confirmed state. The check itself never changes a valve setting.
@@ -280,6 +280,8 @@ Two E1s can show different colors if one is off or paused. Check the tooltip if 
 
 **When two E1s share a target.** If the schedule requests 16 °C and you then select 24 °C in Home Assistant, a delayed 16 °C reply must not send 16 °C to the other E1. This also applies after a retry and when the interval ends. A physical turn to the exact pending target within 60 seconds of the last request may look like a device reply. To make that choice explicit, select it again in Home Assistant.
 
+**Changing settings while a reply is pending.** Suppose both E1s have confirmed your 24 °C choice. You save a different sensor fallback delay or rename a linked input. A late reply of 16 °C from the schedule still belongs to the original request. Reloading the room keeps the remaining confirmation time for the same thermostat and schedule. It does not restart the timer. This information is held in memory and expires on a full HA restart. A replacement E1 or a changed schedule does not inherit it.
+
 When restoring a manual target after a schedule interval or ventilation, the integration chooses the nearest 0.5 °C step if only a rounded °F value is available. For example, 70 °F restores 21 °C. With 72 °F the original choice is ambiguous. Check the target on the E1 after it resumes.
 
 **Keep heating on, select Manual and leave the E1's built-in Schedule off.** In Manual, the valve still regulates heat to reach its target. Home Assistant changes that target during the intervals you set.
@@ -348,6 +350,10 @@ In v0.5.13, saving a room or renaming an external temperature input during those
 **Editing a room during the pause (since v0.5.13).** Saving room settings or renaming an external temperature input preserves the remaining time on the same E1’s 30-second protection period. For example, four seconds after a sudden drop to 5 °C you save a different sensor fallback delay. Eight seconds later the E1 reports Off. The other thermostat continues heating. This applies to room reloads while HA is running. A replacement E1 does not inherit the previous device’s state.
 
 **Two quick changes.** If the first E1 goes from 24 to 25 °C or from Off to Heat and you save the room before the second E1 replies, those replies are still recognised as confirmations. Renaming a temperature input has the same effect as a room reload. The first E1 does not receive its own commands back. This tracking is temporary and does not survive a full Home Assistant restart.
+
+**Choosing an earlier value in Home Assistant.** After A sends 24 °C and then 25 °C, B may confirm 25 °C first. If you now set B to 24 °C directly in HA, a matching report carrying the new command’s context can update A immediately, even during the 30-second confirmation period. The integration checks the thermostat, requested temperature and user context. HA keeps that context for up to five seconds. A service call alone never causes a second write.
+
+**Out-of-order reports without a clear origin.** A late 24 °C report from B could also be a turn of its dial. While the older reply is pending, A stays at 25 °C and B may display 24 °C. The integration does not force either setting onto the other valve. This also applies when the schedule interval ends. If they differ, use HA to adjust the valve showing the unwanted value. Once the original 30 seconds have elapsed you can also turn its dial.
 
 **Repeated values.** You set A to 24 → 25 → 24 → 26 °C before B replies. If B confirms these changes in sequence, its second 24 °C reply must not send A back to 24 °C. This also applies to Off → Heat → Off → Heat. Each request has its own confirmation deadline. Allow both E1s to report the final setting before making a correction.
 
@@ -491,7 +497,7 @@ When you select **Disable** on the room entry, the integration asks each reachab
 
 **If a switch to external is still pending.** Before disabling or deleting the room or removing that E1, wait for the requested selection if you can. An old `internal` reading alone cannot confirm the handoff. The integration requests `internal` and waits up to 12 seconds for that E1 to report `external` followed by `internal`. Replaying `internal` after going offline does not count. Without confirmation it skips heating restoration for that E1. Check **Settings → System → Repairs** and verify the sensor and heating mode on the device.
 
-**If the switch reverses or the connection drops.** The same confirmation is required if automatic fallback requested the built-in sensor before the first switch was confirmed. Losing the thermostat, its selector or MQTT during the exchange invalidates that attempt, even if the device immediately comes back online. When you delete a disabled room, the integration checks which selector confirmed the earlier switch. A missing or incomplete record requires a fresh confirmation. If the check fails, the integration skips heating restoration. Check Repairs and verify the E1 before turning heating back on.
+**If the switch reverses or the connection drops.** The same confirmation is required if automatic fallback requested the built-in sensor before the first switch was confirmed. Losing the thermostat, its selector or MQTT during the exchange invalidates that attempt, even if the device immediately comes back online. When you delete a disabled room, the integration checks which selector confirmed the earlier switch. A missing or incomplete record requires a fresh confirmation. If the check fails, the integration skips heating restoration. Check Repairs and verify the E1 before turning heating back on. Monitoring starts before the room restores the built-in Window detection switch and continues through the handoff. Even a short outage during that first step invalidates a replayed internal reading. Check the affected E1 under **Settings → System → Repairs**. Other E1s are checked individually.
 
 If a window is open or its state is unknown, the integration leaves the heating paused. **Closing the window while the room is disabled will not restart the heating.** Check **Settings → System → Repairs** for any E1 that needs attention. Verify its sensor selection, preset and target in Zigbee2MQTT. The general log omits the saved heating settings.
 
