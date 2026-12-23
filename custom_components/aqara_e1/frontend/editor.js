@@ -1814,6 +1814,8 @@ class RoomSettings {
     const controls = node("div", "actions");
     const up = iconButton(t.up + " · " + label, "M6 15l6-6 6 6", () => move(i - 1));
     const down = iconButton(t.down + " · " + label, "M6 9l6 6 6-6", () => move(i + 1));
+    up.dataset.move = "up";
+    down.dataset.move = "down";
     up.disabled = i === 0;
     down.disabled = i === this.settings.temperature_sensors.length - 1;
     controls.append(up, down);
@@ -1856,7 +1858,11 @@ class RoomSettings {
           (target) => {
             ids.splice(i, 1);
             ids.splice(target, 0, id);
-            this.edit(".room-item:nth-child(" + (target + 1) + ") .actions button:not(:disabled)");
+            // Repeat Enter on the same sensor and direction until it reaches an edge.
+            const direction = target < i ? "up" : "down";
+            const edge = target === 0 || target === ids.length - 1;
+            const button = edge ? "button:not(:disabled)" : `[data-move="${direction}"]`;
+            this.edit(`.room-item:nth-child(${target + 1}) .actions ${button}`);
           },
           name,
         );

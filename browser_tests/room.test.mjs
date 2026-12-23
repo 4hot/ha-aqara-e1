@@ -767,3 +767,32 @@ for (const action of ["save", "reload", "confirm"]) {
     assert.ok(await page.locator("#e1-save").isEnabled());
   });
 }
+
+for (const move of ["up", "down"]) {
+  test("Two keyboard activations of Move " + move + " in a three-sensor list", async (t) => {
+    const page = await open(t, { step: 1 });
+    const order = () => page.locator(".room-item [data-reading]").evaluateAll((els) => els.map((e) => e.dataset.reading));
+    await page.locator('[data-group="temperature_mode"] button').last().click();
+    await page.locator('[name=temperature_sensors]').selectOption("sensor.third");
+    const up = move === "up";
+    const action = up ? "Move up · third" : "Move down · first";
+    const selected = page.getByRole("button", { name: action });
+    await selected.press("Enter");
+    assert.deepEqual(await order(), up
+      ? ["sensor.first", "sensor.third", "sensor.second"]
+      : ["sensor.second", "sensor.first", "sensor.third"]);
+    assert.ok(await selected.evaluate((b) => b.matches(":focus")));
+    await page.keyboard.press("Enter");
+    const end = up
+      ? ["sensor.third", "sensor.first", "sensor.second"]
+      : ["sensor.second", "sensor.third", "sensor.first"];
+    assert.deepEqual(await order(), end);
+    assert.ok(await selected.isDisabled());
+    const reverse = page.getByRole("button", { name: up ? "Move down · third" : "Move up · first" });
+    assert.ok(await reverse.evaluate((b) => b.matches(":focus")));
+    assert.equal(await page.evaluate(() => calls.filter((v) => v.type.endsWith("/save")).length), 0);
+    await page.locator("#e1-save").click();
+    assert.deepEqual(await page.evaluate(() => calls.at(-1).settings.temperature_sensors), end);
+    assert.deepEqual(await order(), end);
+  });
+}

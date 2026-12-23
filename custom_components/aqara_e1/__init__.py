@@ -39,7 +39,6 @@ from .mqtt_status import mqtt_connected
 from .panel import async_setup_panel
 from .recovery import (
     ValveRecovery,
-    recovery_store,
     save_confirmations,
     take_confirmations,
 )
@@ -549,7 +548,6 @@ class Room:
         async def release(extra):
             valve = self.controllers[extra[CONF_CLIMATE]]
             async with valve._lock:
-                await recovery_store(self.hass, valve.key).async_remove()
                 await async_release(
                     self.hass,
                     valve.key,
@@ -637,7 +635,13 @@ class Room:
                 if self.connected:
                     valve.windows.observe_pause(new)
                 peers = self.sync.observe(
-                    entity_id, old, new, ventilating=valve.windows.saved is not None
+                    entity_id,
+                    old,
+                    new,
+                    ventilating=valve.windows.saved is not None,
+                    opening_delay=(
+                        self.online() and valve.windows.phase == "waiting_open"
+                    ),
                 )
                 for peer in peers:
                     self._dispatch(self.controllers[peer])
@@ -817,7 +821,6 @@ async def async_remove_entry(hass: HomeAssistant, entry: E1Entry) -> None:
         track_detector_edits(hass, uids) as edited,
     ):
         await asyncio.gather(
-            *(recovery_store(hass, key).async_remove() for key, _ in _members(entry)),
             *(
                 async_release(
                     hass,
@@ -827,6 +830,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: E1Entry) -> None:
                     entry.options.get(CONF_WINDOWS, []),
                     edited=edited,
                     selection=pending[key].selection if key in pending else None,
+                    was_disabled=entry.disabled_by is not None,
                     bindings=entry.options.get(CONF_INPUT_BINDINGS),
                 )
                 for key, controls in _members(entry)

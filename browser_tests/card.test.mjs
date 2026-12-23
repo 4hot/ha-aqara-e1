@@ -1808,3 +1808,56 @@ describe("Commands awaiting device reports", () => {
     }
   }
 });
+
+for (const language of ["en", "ru", "uk"]) {
+  test("Out-of-range explanation while off " + language, async (t) => {
+    const page = await openCard(t, { language });
+    const details = page.locator("#setpoint-value");
+    const ring = page.locator(".e1-ring");
+    const face = () => page.locator(".e1-value").innerHTML();
+    await page.locator(".e1-glass").click();
+    await report(page, t2, "off", { temperature: 21, min_temp: 5, max_temp: 30, temperature_unit: "°C" });
+    const validOff = await details.innerText();
+    const offFace = await face();
+    await report(page, t2, "off", { temperature: 31 });
+    const invalidOff = await details.innerText();
+    assert.equal(await face(), offFace);
+    assert.equal(await ring.getAttribute("aria-disabled"), "true");
+    await ring.press("ArrowUp");
+    await report(page, t2, "heat");
+    const invalidHeat = await details.innerText();
+    assert.equal(await ring.getAttribute("aria-disabled"), "true");
+    await ring.press("ArrowDown");
+    assert.notEqual(invalidHeat, validOff);
+    assert.equal(invalidOff, validOff + " · " + invalidHeat);
+    await report(page, t2, "off", { temperature: 21 });
+    assert.equal(await details.innerText(), validOff);
+    assert.equal(await face(), offFace);
+    assert.deepEqual(await calls(page), []);
+  });
+}
+
+for (const mode of ["manual", "auto"]) {
+  test("Preset keyboard after removing " + mode + " while Auto is focused", async (t) => {
+    const page = await openCard(t);
+    const trigger = icon(page, "preset");
+    await report(page, t2, "heat", { preset_mode: "away" });
+    await trigger.press("Enter");
+    await page.keyboard.press("End");
+    assert.ok(await option(page, "auto").evaluate((b) => b.matches(":focus")));
+    await report(page, t2, "heat", { preset_modes: ["manual", "auto", "away"].filter((m) => m !== mode) });
+    const expected = mode === "auto" ? "away" : "auto";
+    assert.ok(await option(page, expected).evaluate((b) => b.matches(":focus")));
+    await page.keyboard.press("Escape");
+    assert.ok(await presetMenu(page).isHidden());
+    assert.ok(await trigger.evaluate((b) => b.matches(":focus")));
+
+    // Losing every choice closes the menu and restores focus without a selection.
+    await page.keyboard.press("Enter");
+    assert.ok(await presetMenu(page).isVisible());
+    await report(page, t2, "heat", { preset_modes: [] });
+    assert.ok(await presetMenu(page).isHidden());
+    assert.ok(await trigger.evaluate((b) => b.matches(":focus")));
+    assert.deepEqual(await calls(page), []);
+  });
+}

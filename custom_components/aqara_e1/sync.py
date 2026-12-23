@@ -491,7 +491,13 @@ class RoomSync:
             self._minimum_until.setdefault(source, dt_util.utcnow() + MINIMUM_GAP)
 
     def observe(
-        self, source: str, old: State | None, new: State | None, *, ventilating: bool
+        self,
+        source: str,
+        old: State | None,
+        new: State | None,
+        *,
+        ventilating: bool,
+        opening_delay: bool,
     ) -> set[str]:
         """Resolve ambiguous Away temperatures before either schedule or sync sees an edit."""
         schedule = self._members[source]
@@ -534,6 +540,7 @@ class RoomSync:
                     reply.before_away = True
             self._pending[source].pop("temperature", None)
         if self._paused():
+            local_edit = False
             # A brief opening may end before any ventilation command. Only
             # an actual intervention owns temporary Off and Away reports.
             if ventilating:
@@ -542,6 +549,13 @@ class RoomSync:
             else:
                 self._paused_minimum(source, old, new)
                 if _available(old) and _available(new):
+                    expected = (
+                        _reply_key(
+                            self._outstanding(source, "temperature"),
+                            _value(new, "temperature"),
+                        )
+                        is not None
+                    )
                     # A fresh manual target above the minimum supersedes a
                     # pending reset. Repeated reports and attribute updates
                     # must not turn a cached frost value into a user choice.
@@ -550,6 +564,16 @@ class RoomSync:
                         and not same_target(manual, new.attributes["min_temp"])
                         and not same_target(manual, _value(old, "temperature"))
                     ):
+                        # Keep a local edit during the opening delay. The room
+                        # must still suppress mirroring and delayed peer replies.
+                        resume = self._resume_at.get(source)
+                        local_edit = (
+                            opening_delay
+                            and not expected
+                            and source not in self._repairs
+                            and not self.waiting(source)
+                            and (resume is None or dt_util.utcnow() >= resume)
+                        )
                         self._repairs.pop(source, None)
                         self._last_manual[source] = manual
                     # A manual edit or a self-recovery during the opening
@@ -558,17 +582,13 @@ class RoomSync:
                         self.hass,
                         old,
                         new,
-                        expected=_reply_key(
-                            self._outstanding(source, "temperature"),
-                            _value(new, "temperature"),
-                        )
-                        is not None,
+                        expected=expected,
                     )
                 else:
                     transition.reset()
                 self._acknowledge_paused(source, old, new)
                 self.pause_for_contact()
-            schedule.observe(old, new, paused=True)
+            schedule.observe(old, new, paused=not local_edit or self.waiting(source))
             return set()
         if not _available(old) or not _available(new):
             if source not in self._resume_at and _available(new):

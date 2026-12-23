@@ -4,7 +4,7 @@
 
 [English](#english) · [Русский](#русский) · [Release notes / Что нового в v0.5.13](releases/v0.5.13.md) · [MIT](LICENSE)
 
-[v0.5.13 · Stable / Стабильная версия](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13) · [t1, t2, t3 · Physical tests / Испытания v0.5.12](docs/physical-tests.md) · [Beta](RELEASING.md#beta) · [v0.5.14-beta.5 · Pre-release / Для тестирования](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.14-beta.5)
+[v0.5.13 · Stable / Стабильная версия](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13) · [t1, t2, t3 · Physical tests / Испытания v0.5.12](docs/physical-tests.md) · [Beta](RELEASING.md#beta) · [v0.5.14-beta.6 · Pre-release / Для тестирования](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.14-beta.6)
 
 Control all the [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqtt.io/devices/SRTS-A01.html) valves in a room through Zigbee2MQTT. Use the temperature where you sit, pause heating when a window opens and set a weekly schedule.
 
@@ -25,7 +25,7 @@ Control all the [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqt
 | Different hours each day | Schedules only the intervals you choose. Outside them, each E1 returns to its last manual setting. |
 | Dashboard | Finds related entities when you select a thermostat. The card controls presets, child lock, valve detection and the room schedule. |
 
-**[Testing v0.5.14-beta.5](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.14-beta.5).** Late and rounded temperature reports no longer overwrite the manual target. The room checks sensor handoff before it restores heating. The dial waits for a valid target and the room editor keeps sensor priorities fixed while saving.
+**[Testing v0.5.14-beta.6](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.14-beta.6).** A late schedule reply can no longer undo a newer adjustment on both thermostats. The room checks sensor confirmation across reconnects and removal. The card explains invalid targets even when off, and keyboard focus follows changes to modes and sensor order.
 
 **New in v0.5.13.** If the window sensor goes offline after opening, the room waits for confirmed closure even after a settings reload. A reset to 5 °C during a valve fault no longer replaces the target saved for ventilation. The card handles rapid corrections and changes of temperature units.
 
@@ -87,7 +87,7 @@ Opening a window needs no confirmation. The red window and purple calendar show 
 | Разные планы на каждый день | Поддерживает заданную температуру только в выбранные часы. В остальное время каждая E1 возвращается к своей ручной настройке. |
 | Панель управления | Карточка сама находит связанные сущности. На ней можно менять режим, управлять блокировкой, проверкой клапана и графиком комнаты. |
 
-**[Тестовая версия v0.5.14-beta.5](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.14-beta.5).** Запоздалые и округлённые показания больше не затирают ручную уставку. Перед возвратом отопления интеграция проверяет переключение датчика. Карточка ждёт допустимой уставки, а редактор сохраняет порядок датчиков во время записи.
+**[Тестовая версия v0.5.14-beta.6](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.14-beta.6).** Запоздалый ответ графика больше не отменяет новую ручную уставку на двух головках. Комната проверяет выбор датчика при обрыве связи и удалении. Карточка объясняет ошибку уставки даже при выключенном отоплении. В меню режимов и списке датчиков сохраняется фокус клавиатуры.
 
 **Новое в v0.5.13.** Если датчик открытого окна пропал из сети, комната ждёт подтверждения закрытия даже после перезагрузки настроек. Сброс до 5 °C при ошибке клапана больше не подменяет температуру для возврата после проветривания. Карточка учитывает быстрые поправки уставки и смену единиц температуры.
 

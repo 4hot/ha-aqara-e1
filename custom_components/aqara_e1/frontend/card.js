@@ -1465,14 +1465,17 @@ class AqaraE1Card extends HTMLElement {
     }, { signal: listeners.signal });
   }
 
-  _togglePresetMenu(trigger) {
-    if (!this._presetMenu.hidden) return this._closeDialMenu(true);
-    if (!this._canChoosePreset) return;
+  _preferredPresetButton() {
     const active = this._options.find(
       (button) => !button.disabled && button.dataset.option === this._state.preset,
     );
-    this._openDialMenu(this._presetMenu, trigger, this._presetTriggers,
-      active || this._options.find((button) => !button.disabled));
+    return active || this._options.find((button) => !button.disabled);
+  }
+
+  _togglePresetMenu(trigger) {
+    if (!this._presetMenu.hidden) return this._closeDialMenu(true);
+    if (!this._canChoosePreset) return;
+    this._openDialMenu(this._presetMenu, trigger, this._presetTriggers, this._preferredPresetButton());
   }
 
   _toggleHealthMenu() {
@@ -1520,15 +1523,19 @@ class AqaraE1Card extends HTMLElement {
       trigger.setAttribute('aria-busy', this._pendingMode?.field === 'preset_mode');
       trigger.setAttribute('aria-disabled', !this._canChoosePreset);
     }
+    // Disabling a focused option moves focus out of the menu before the next keydown.
+    const focused = this.shadowRoot.activeElement;
     for (const button of this._options) {
       const mode = button.dataset.option;
       button.disabled = button.hidden = !presetModes.includes(mode);
       button.setAttribute('aria-pressed', mode === preset);
       button.querySelector('span').textContent = text.presets[mode];
     }
-    if (!this._presetMenu.hidden && (!this._canChoosePreset ||
-        (this._presetToConfirm && !presetModes.includes(this._presetToConfirm)))) {
-      this._closeDialMenu();
+    if (this._presetMenu.hidden) return;
+    if (!this._canChoosePreset || (this._presetToConfirm && !presetModes.includes(this._presetToConfirm))) {
+      this._closeDialMenu(this._presetMenu.contains(focused));
+    } else if (this._options.includes(focused) && focused.hidden) {
+      this._preferredPresetButton()?.focus({ preventScroll: true });
     }
   }
 
@@ -1937,8 +1944,11 @@ class AqaraE1Card extends HTMLElement {
     const states = this._hass.states;
     const sensor = reported(states[state.sources.sensor]);
     const ventilation = reported(states[state.sources.ventilation]);
+    const targetNotice = state.targetIssue ? text[state.targetIssue] : null;
     const labels = {
-      setpoint: off ? text.off : state.targetIssue ? text[state.targetIssue] : formattedTemp(displayed, unit, locale),
+      setpoint: off
+        ? [text.off, targetNotice].filter(Boolean).join(' · ')
+        : targetNotice ?? formattedTemp(displayed, unit, locale),
       battery: text.charge[state.charge] ?? text.unknown,
       mean: currentText,
       preset: text.presets[state.preset] ?? text.unknown,

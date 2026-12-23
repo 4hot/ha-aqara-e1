@@ -302,6 +302,24 @@ def manual_target(state: State | None) -> float | None:
     return reported_target(state.attributes)
 
 
+@dataclass
+class _Expected:
+    """The last attempt and, at most, its still-unanswered predecessor."""
+
+    deadline: datetime
+    repeated: bool
+    manual: float | None = None
+
+
+@dataclass(frozen=True)
+class _Correction:
+    """A late post-interval return superseded a newer manual report."""
+
+    stale: float
+    manual: float
+    until: datetime
+
+
 class ValveSchedule:
     """A schedule never changes the operating mode or starts a stopped E1."""
 
@@ -314,7 +332,10 @@ class ValveSchedule:
         self._persisted: TemporaryTarget | None = None
         self._interrupted = False
         self.resume_at: datetime | None = None
-        self._expected: dict[float, datetime] = {}
+        self._expected: dict[float, _Expected] = {}
+        self._user_edit: tuple[str, datetime] | None = None
+        self._correction: _Correction | None = None
+        self._window_return: TemporaryTarget | None = None
         self._last_request: float | None = None
         self._retry: datetime | None = None
 
@@ -350,6 +371,7 @@ class ValveSchedule:
 
     def interrupted(self) -> None:
         """Check the next live target before replaying a stored manual value."""
+        self._clear_corrections()
         self._interrupted = self.active
         self.resume_at = None
 
@@ -357,8 +379,14 @@ class ValveSchedule:
         self._interrupted = False
         self.resume_at = None
 
+    def _clear_corrections(self) -> None:
+        self._correction = None
+        for reply in self._expected.values():
+            reply.manual = None
+
     def preserve_manual(self) -> None:
         """A service reset invalidates the reported target, even on reconnect."""
+        self._clear_corrections()
         self._finish_gap()
         self._retry = None
 
@@ -376,6 +404,8 @@ class ValveSchedule:
         """Expose a preview only. The editor cannot write a manual baseline."""
         if self._record:
             return convert_target(self._record.manual, _C)
+        if self._correction and dt_util.utcnow() < self._correction.until:
+            return convert_target(self._correction.manual, _C)
         value = fallback
         if value is None:
             value = manual_target(self.hass.states.get(self.climate))
@@ -402,8 +432,10 @@ class ValveSchedule:
         )
 
     def _pending_target(self, value: object, now: datetime) -> float | None:
-        for target, deadline in self._expected.items():
-            if self._pending(target, deadline, now) and confirms_target(value, target):
+        for target, reply in self._expected.items():
+            if self._pending(target, reply.deadline, now) and confirms_target(
+                value, target
+            ):
                 return target
         return None
 
@@ -415,6 +447,11 @@ class ValveSchedule:
         """A newer manual choice supersedes the previous schedule baseline."""
         self._finish_gap()
         slot = current_interval(self.plan, now)
+        self._correction = None
+        for reply in self._expected.values():
+            # No durable schedule record remains between intervals. Keep a
+            # later manual choice only on the already-pending return.
+            reply.manual = value if not slot and now <= reply.deadline else None
         self._record = (
             TemporaryTarget(value, slot[0], True)
             if slot and value is not None
@@ -433,19 +470,46 @@ class ValveSchedule:
             return False
         value = manual_target(new)
         previous = manual_target(old)
+        if paused or value is None or previous is None:
+            self._clear_corrections()
         if value is None or value == previous:
             return False
         now = dt_util.utcnow()
         self._expected = {
-            v: t for v, t in self._expected.items() if self._pending(v, t, now)
+            v: reply
+            for v, reply in self._expected.items()
+            if self._pending(v, reply.deadline, now)
         }
+        self._correction = None
         if self._interrupted:
             # Availability can expose a cached target first. Never mirror
             # the following correction to other E1s.
             return True
+        # Core can reuse a service context on MQTT updates for five
+        # seconds. Only the first target change carries the user's intent.
+        user = new.context.user_id is not None and not (
+            self._user_edit
+            and self._user_edit[0] == new.context.id
+            and now <= self._user_edit[1]
+        )
+        if user:
+            self._user_edit = (new.context.id, now + timedelta(seconds=5))
         if (target := self._pending_target(value, now)) is not None:
-            del self._expected[target]
-            if new.context.user_id is None:
+            reply = self._expected[target]
+            if reply.repeated and not user:
+                reply.repeated = False
+            else:
+                del self._expected[target]
+            if not user:
+                if (
+                    reply.manual is not None
+                    and previous == reply.manual
+                    and not self.active
+                    and not current_interval(self.plan, now)
+                ):
+                    self._correction = _Correction(
+                        value, reply.manual, now + timedelta(minutes=1)
+                    )
                 return True
         if (
             previous is not None
@@ -453,14 +517,23 @@ class ValveSchedule:
             and (matches_target(value, previous) or matches_target(previous, value))
         ):
             return True
-        if previous is None or paused or not self.active:
+        if previous is None or paused or not (self.active or self._expected):
             return False
-        if native_state(self.hass, self.climate) is False:
+        if native_state(self.hass, self.climate) is False and (
+            self.active or not current_interval(self.plan, now)
+        ):
             self.accept_override(now, value)
         return False
 
     async def async_target(self, now: datetime, manual: float) -> float:
-        """Resolve the applicable target, also used to finish a ventilation cycle."""
+        """The window controller owns the restore until it confirms the target."""
+        target = await self._resolve_target(now, manual)
+        self._window_return = (
+            self._record if not current_interval(self.plan, now) else None
+        )
+        return target
+
+    async def _resolve_target(self, now: datetime, manual: float) -> float:
         if native_state(self.hass, self.climate) is not False:
             return restored_target(manual, self.hass.config.units.temperature_unit)
         slot = current_interval(self.plan, now)
@@ -522,7 +595,8 @@ class ValveSchedule:
                 # The active target may also have been sent by a window restore.
                 return confirms_target(current, target)
             if (
-                type(current) is int
+                previous is not self._window_return
+                and type(current) is int
                 and target_unit(current) == _C
                 and (self._last_request != target or self._retry is None)
             ):
@@ -542,6 +616,7 @@ class ValveSchedule:
             return
         native = native_state(self.hass, self.climate)
         if native is not False:
+            self._clear_corrections()
             if native and self.active:
                 # The user selected the built-in program. Do not replay an old target.
                 self._finish_gap()
@@ -567,7 +642,23 @@ class ValveSchedule:
             return
         # A slot can begin while Away. Never save its frost value as manual.
         previous = self._record
-        target = await self.async_target(now, current if baseline is None else baseline)
+        correction = self._correction
+        if (
+            correction
+            and now < correction.until
+            and current == correction.stale
+            and baseline is None
+            and not self.active
+            and not current_interval(self.plan, now)
+        ):
+            target = restored_target(
+                correction.manual, self.hass.config.units.temperature_unit
+            )
+        else:
+            self._correction = None
+            target = await self._resolve_target(
+                now, current if baseline is None else baseline
+            )
         record = self._record
         unit = self.hass.config.units.temperature_unit
         matches = self._at_target(now, current, target, previous)
@@ -602,9 +693,14 @@ class ValveSchedule:
                 "Outside the allowed temperature range for %s", self.climate
             )
             return
+        # An unanswered request and its retry can both be acknowledged.
+        # Consume at most one older echo, never an unbounded retry history.
+        repeated = target in self._expected and self._pending(
+            target, self._expected[target].deadline, now
+        )
         self._last_request = target
         self._retry = now + timedelta(minutes=1)
-        self._expected[target] = self._retry
+        self._expected[target] = _Expected(self._retry, repeated)
         await self.hass.services.async_call(
             "climate",
             "set_temperature",

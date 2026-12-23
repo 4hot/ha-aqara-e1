@@ -4,7 +4,7 @@ import asyncio
 import logging
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from math import isfinite
 
 from homeassistant.components import mqtt
@@ -13,6 +13,7 @@ from homeassistant.config_entries import (
     ConfigEntryDisabler,
     ConfigEntryState,
 )
+from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
@@ -30,6 +31,7 @@ from .const import (
 from .discovery import mqtt_sibling, trusted_input
 from .guard import ValveGuard
 from .mqtt_status import mqtt_connected
+from .recovery import recovery_store
 from .schedule import TemporaryTarget, manual_target, native_state, schedule_store
 from .setpoints import matches_target, reported_target, within_limits
 from .temperature import PendingSelection
@@ -138,6 +140,28 @@ def _reported(state: State | None, mode: str) -> bool:
     )
 
 
+@dataclass(slots=True)
+class _Probe:
+    """Track sensor confirmation separately from restoring the heating target."""
+
+    recipient: tuple[str, str, str] | None
+    require_report: bool
+    confirmed: bool = False
+
+    @classmethod
+    def from_disabled(cls, memory: object) -> "_Probe":
+        """Old or incomplete records cannot certify a cached internal mode."""
+        receipt = memory.get("handoff") if isinstance(memory, dict) else None
+        ids = receipt.get("recipient") if isinstance(receipt, dict) else None
+        if (
+            not isinstance(ids, list)
+            or len(ids) != 3
+            or not all(isinstance(item, str) and item for item in ids)
+        ):
+            return cls(None, True)
+        return cls((ids[0], ids[1], ids[2]), receipt.get("confirmed") is not True)
+
+
 async def _handoff(
     hass: HomeAssistant,
     uid: str | None,
@@ -149,14 +173,15 @@ async def _handoff(
     target: float | None,
     disabling: ConfigEntry | None,
     bindings: Mapping | None,
-    selection: PendingSelection | None,
+    probe: _Probe,
 ) -> bool:
     """Switch probes, then undo only a recognizable temporary intervention."""
     guard = ValveGuard(hass, climate)
     unit = hass.config.units.temperature_unit
     recipient = _selector_id(hass, source)
-    if not recipient or (selection and selection.recipient != recipient):
+    if not recipient or (probe.recipient and probe.recipient != recipient):
         return False
+    probe.recipient = recipient
     interrupted = False
 
     def available() -> bool:
@@ -168,7 +193,7 @@ async def _handoff(
         )
 
     def internal() -> bool:
-        return confirmed and _reported(hass.states.get(source), "internal")
+        return probe.confirmed and _reported(hass.states.get(source), "internal")
 
     def safe() -> bool:
         return (
@@ -186,52 +211,46 @@ async def _handoff(
 
     # Even an optimistic external selection warrants requesting internal.
     # Its local echo cannot confirm the handoff or authorize heating.
-    if not available() or not (probe := _live(hass, source, allow_assumed=True)):
+    if not available() or not (state := _live(hass, source, allow_assumed=True)):
         return False
-    if probe.state not in ("internal", "external"):
+    if state.state not in ("internal", "external"):
         return False
-    # A previous external command can still take effect after unload. Even if
-    # HA displays internal, supersede it and require a new selector transition.
-    switching = probe.state == "external" or (
-        selection is not None and selection.mode == "external"
-    )
-    confirmed = not switching and _reported(probe, "internal")
+    # AUTO may already have superseded external with an unconfirmed internal
+    # request. Neither that reversal nor a second release proves delivery.
+    switching = state.state == "external" or probe.require_report
+    probe.confirmed = not switching and _reported(state, "internal")
     changed = asyncio.Event()
-
-    @callback
-    def report(_) -> None:
-        changed.set()
 
     @callback
     def connection(online: bool) -> None:
         nonlocal interrupted
         if not online:
             interrupted = True
+            probe.confirmed = False
             changed.set()
 
     @callback
-    def selector_report(event) -> None:
-        nonlocal confirmed
-        # Reject a retained internal state following unavailable, the local
-        # echo of an optimistic select, and attribute-only state changes.
-        old = event.data.get("old_state")
+    def report(event) -> None:
+        name = event.data["entity_id"]
         new = event.data.get("new_state")
-        if not _reported(new, "internal"):
-            confirmed = False
-        elif _reported(old, "external") and available():
-            confirmed = True
+        # A device availability cycle can replay external and then internal
+        # while HA stays connected to MQTT. Invalidate this whole exchange.
+        if name in (source, climate) and (not new or new.state == STATE_UNAVAILABLE):
+            connection(False)
+        elif name == source:
+            if not _reported(new, "internal"):
+                probe.confirmed = False
+            elif _reported(event.data.get("old_state"), "external") and available():
+                probe.confirmed = True
         changed.set()
 
     # The room's own guard may have stopped. Observe the full probe exchange
     # so even a fault that clears in the same reply starts a settling period.
     with ExitStack() as listeners:
-        listeners.callback(guard.start(report))
+        listeners.callback(guard.start(lambda _: changed.set()))
         listeners.callback(mqtt.async_subscribe_connection_status(hass, connection))
         listeners.callback(
-            async_track_state_change_event(hass, [source], selector_report)
-        )
-        listeners.callback(
-            async_track_state_change_event(hass, [climate, *contacts], report)
+            async_track_state_change_event(hass, [source, climate, *contacts], report)
         )
         if switching:
             await hass.services.async_call(
@@ -365,6 +384,7 @@ async def async_release(
     edited: set[str],
     selection: PendingSelection | None,
     disabling: ConfigEntry | None = None,
+    was_disabled: bool = False,
     bindings: Mapping | None = None,
 ) -> None:
     """Leave no listener running once control passes back to the device."""
@@ -372,6 +392,17 @@ async def async_release(
     climate, source = controls[CONF_CLIMATE], controls[CONF_SELECT]
     if devices := _devices(hass, uid, disabling):
         climate, source = devices
+    # A disabled entry has no running controller. Read its last handoff
+    # before clearing the existing per-valve recovery data on deletion.
+    memory = recovery_store(hass, key)
+    if was_disabled and selection is None:
+        probe = _Probe.from_disabled(await memory.async_load())
+    else:
+        probe = _Probe(
+            selection.recipient if selection else None, selection is not None
+        )
+    if disabling is None:
+        await memory.async_remove()
     await async_release_detector(
         hass,
         key,
@@ -407,11 +438,20 @@ async def async_release(
                     target,
                     disabling,
                     bindings,
-                    selection,
+                    probe,
                 )
     except (TimeoutError, HomeAssistantError, KeyError, ValueError, TypeError):
         # Service exception text may itself contain room identifiers and setpoints.
         confirmed = False
+
+    if disabling is not None:
+        previous = await memory.async_load()
+        data = dict(previous) if isinstance(previous, dict) else {}
+        data["handoff"] = {
+            "recipient": list(probe.recipient) if probe.recipient else None,
+            "confirmed": probe.confirmed,
+        }
+        await memory.async_save(data)
 
     if disabling is None or confirmed:
         async_clear_disabled_issue(hass, key)
