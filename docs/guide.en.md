@@ -2,9 +2,9 @@
 
 # Aqara E1 for Home Assistant
 
-**User guide · v0.5.14-beta.1** · [MIT license](../LICENSE)
+**User guide · v0.5.14-beta.2** · [MIT license](../LICENSE)
 
-**Pre-release.** Back up Home Assistant. In HACS, open **Aqara E1 → Redownload**, enable pre-releases and select **[v0.5.14-beta.1](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.14-beta.1)**. Restart Home Assistant and refresh the dashboard. The installation links below point to **[stable v0.5.13](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13)**. To roll back, select that version in HACS and restart Home Assistant. Restore the backup if needed.
+**[Testing v0.5.14-beta.2](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.14-beta.2).** Back up Home Assistant. Open **Aqara E1** in **Settings → Marketplace** on Core 2026.11 or later, or use **HACS → Aqara E1 → Redownload** on 2026.10.4–2026.10.x. Enable pre-releases and select **v0.5.14-beta.2**. If the version picker is unavailable, use the ZIP attached to the beta release. Restart Home Assistant and refresh the dashboard. The installation links below point to [stable v0.5.13](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13). To roll back, reinstall that version using the same method and restart. Restore the backup if needed.
 
 Control one or more [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqtt.io/devices/SRTS-A01.html) devices through Zigbee2MQTT. Create one integration entry per room. Its thermostats share temperature sensors, window contacts and a weekly heating schedule. You can also link their target temperatures, heating modes or both. The setup wizard handles this without YAML or separate automations.
 
@@ -27,7 +27,7 @@ Control one or more [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee
 
 ## Installation
 
-See [Upgrades](#upgrades) for the steps to update. [Physical tests on t1, t2 and t3](physical-tests.md#english) cover v0.5.12. Tests for v0.5.14-beta.1 use simulated MQTT reports.
+See [Upgrades](#upgrades) for the steps to update. [Physical tests on t1, t2 and t3](physical-tests.md#english) cover v0.5.12. Tests for v0.5.14-beta.2 use simulated MQTT reports.
 
 Use Home Assistant Core **2026.10.4 or later**. Set up MQTT and Zigbee2MQTT, pair each E1 and check that Home Assistant has discovered it. Enable these MQTT entities for each thermostat.
 
@@ -106,7 +106,7 @@ Open **Settings → Devices & services → Aqara E1**, choose the gear beside th
 
 **Browser Back and Forward.** Before you save, the editor asks before discarding unsaved changes when you switch between the room editor and the schedule. Cancel to keep your draft. Once you select **Save**, the request may already be on its way to Home Assistant. Wait for the result before leaving the editor. Browser navigation cannot cancel a submitted request. If you refresh the page during a save, reopen the room and check the settings.
 
-**What the editor shows in v0.5.14-beta.1.**
+**What the editor shows in v0.5.14-beta.2.**
 - A contact restored from Home Assistant's saved state has no confirmed reading yet. Wait for a live report before relying on Open or Closed.
 - An assumed Off for the built-in **Schedule** does not confirm that the device has disabled it. Check the switch on each E1 and wait for its report before enabling the room schedule. If the built-in Schedule changes while you reload the editor, check the latest warning before saving. For existing valves, saving an active room schedule turns off a confirmed active built-in program. If its state is uncertain, wait for a live report.
 - If a fresh Off arrives while the editor is loading an older On or unknown state, the editor asks Home Assistant to check again. It keeps your draft. If the warning persists, check the E1’s built-in **Schedule** in Home Assistant and wait for a confirmed state. The check itself never changes a valve setting.
@@ -258,7 +258,11 @@ Two E1s can show different colors if one is off or paused. Check the tooltip if 
 
 ## Weekly heating schedule
 
-**Rounding in °F.** Suppose your manual target is 20 °C (68 °F) and an interval requests 21 °C (69.8 °F). If Home Assistant reports 70 °F, the scheduler recognizes the rounded reply. At the end of the interval the E1 returns to 68 °F. A different target you select manually still takes priority.
+**Rounding in °F.** Suppose your manual target is 20 °C (68 °F) and an interval requests 21 °C (69.8 °F). If Home Assistant reports 70 °F, the scheduler recognizes the rounded reply. At the end of the interval the E1 returns to 68 °F. A manual change takes priority when the E1 reports a different value to Home Assistant.
+
+**Choosing precision.** The E1 uses 0.5 °C steps. If your MQTT climate entity lets you choose the precision it reports, use 0.1 °F or 0.5 °F. At whole-degree precision, 22 °C and 22.5 °C can both appear as 72 °F. A turn between those settings can go unnoticed. Changing only the number of decimals on a dashboard cannot recover a fraction that HA never received.
+
+When restoring a manual target after a schedule interval or ventilation, the integration chooses the nearest 0.5 °C step if only a rounded °F value is available. For example, 70 °F restores 21 °C. With 72 °F the original choice is ambiguous. Check the target on the E1 after it resumes.
 
 **Keep heating on, select Manual and leave the E1's built-in Schedule off.** In Manual, the valve still regulates heat to reach its target. Home Assistant changes that target during the intervals you set.
 
@@ -385,7 +389,11 @@ The integration locates the associated MQTT entities by their Zigbee2MQTT identi
 
 1. The integration selects `external` using `select.select_option` and waits for each E1 to confirm.
 2. It calls `number.set_value` separately to send the room temperature through the MQTT Discovery entity.
-3. Normal changes are sent at most once per minute. The first reading after switching back to external mode bypasses that delay. A stable reading is refreshed about every five minutes. Reconnecting to MQTT triggers a fresh update.
+3. Normal changes are sent at most once per minute. The first reading after switching back to external mode bypasses that delay. A stable reading is refreshed about every five minutes. Reconnecting to MQTT triggers a fresh update once the sensor selection is confirmed.
+
+**After changing units.** The **External temperature input** is a separate `number` entity. For a Zigbee2MQTT input in °C, the integration uses the current HA unit system and respects an explicit unit override on that entity. For example, a room at 20 °C should still produce 20 °C on MQTT when HA switches to °F and shows 68 °F. The 0.5 °C step for thermostat targets does not apply to room readings.
+
+**When a sensor switch is pending.** If the room sensors recover before the E1 confirms `internal`, the integration requests `external` again. The old `external` state does not confirm the new request, even after reloading the room or reconnecting MQTT. An optimistic MQTT **Sensor** selector can also show the requested mode before the valve responds. A value marked `assumed_state` cannot confirm delivery. Check for a fresh selector report from that E1 in Zigbee2MQTT. In **Automatic** mode, if confirmation never arrives, the integration requests `internal` after the fallback delay. With **Always external** selected, it keeps waiting for external confirmation.
 
 On each E1 device page, **External temperature** shows the calculated room reading. Check these attributes to diagnose a single thermostat.
 

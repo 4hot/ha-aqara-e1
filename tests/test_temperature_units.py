@@ -1,6 +1,5 @@
 """HA display units may change while Zigbee2MQTT still uses native Celsius."""
 
-import json
 from dataclasses import asdict
 
 import pytest
@@ -11,26 +10,6 @@ from tests import test_mqtt as e1
 from tests.test_disable import WINDOW
 from tests.test_removal import _issue
 from tests.test_schedule import FIRST, PLAN, setpoints, wed
-
-
-@pytest.fixture
-def climate_celsius(monkeypatch):
-    """Advertise a Celsius E1, optionally overriding the HA display precision."""
-    send = e1.async_fire_mqtt_message
-
-    def configure(precision=None):
-        def send_config(hass, topic, blob):
-            if topic.startswith("homeassistant/climate/"):
-                config = json.loads(blob)
-                config["temperature_unit"] = "C"
-                if precision is not None:
-                    config["precision"] = precision
-                blob = json.dumps(config)
-            return send(hass, topic, blob)
-
-        monkeypatch.setattr(e1, "async_fire_mqtt_message", send_config)
-
-    return configure
 
 
 def _targets(mqtt_mock):

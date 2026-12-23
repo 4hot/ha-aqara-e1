@@ -17,7 +17,13 @@ from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 from .discovery import mqtt_sibling
-from .setpoints import convert_target, matches_target, target_unit, within_limits
+from .setpoints import (
+    convert_target,
+    matches_target,
+    restored_target,
+    target_unit,
+    within_limits,
+)
 from .switch_targets import async_targeted_switches, switch_command
 
 _LOGGER = logging.getLogger(__name__)
@@ -274,7 +280,7 @@ class TemporaryTarget:
 
     def manual_for(self, hass: HomeAssistant) -> float:
         """Use the current service unit even after an HA unit system change."""
-        return convert_target(self.manual, hass.config.units.temperature_unit)
+        return restored_target(self.manual, hass.config.units.temperature_unit)
 
     def scheduled_value(self, hass: HomeAssistant) -> float:
         """Recover the slot target even if the plan has since changed."""
@@ -437,12 +443,12 @@ class ValveSchedule:
     async def async_target(self, now: datetime, manual: float) -> float:
         """Resolve the applicable target, also used to finish a ventilation cycle."""
         if native_state(self.hass, self.climate) is not False:
-            return convert_target(manual, self.hass.config.units.temperature_unit)
+            return restored_target(manual, self.hass.config.units.temperature_unit)
         slot = current_interval(self.plan, now)
         if not slot:
             if self._record:
                 return self._record.manual_for(self.hass)
-            return convert_target(manual, self.hass.config.units.temperature_unit)
+            return restored_target(manual, self.hass.config.units.temperature_unit)
         period, target = slot
         if not self._record:
             self._record = TemporaryTarget(manual, period)

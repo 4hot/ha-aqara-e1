@@ -41,6 +41,20 @@ def matches_target(reported: object, requested: float) -> bool:
     return reported == round(target * 2) / 2
 
 
+def restored_target(value: float, to_unit: str) -> float:
+    """Return a saved E1 target in the units expected by climate.set_temperature."""
+    if to_unit == _F and target_unit(value) == _F:
+        # HA converts a service argument to Celsius without snapping to the
+        # E1 step. Sending a rounded 70 °F directly would request 21.111… °C.
+        # Choose the nearest half degree when two steps display identically.
+        # Leave other manual edits alone unless HA could report this value
+        # for that step. This also preserves precise values such as 72.5 °F.
+        native = convert_target(value, _C)
+        if matches_target(value, native):
+            return convert_target(native, _F)
+    return convert_target(value, to_unit)
+
+
 def within_limits(attrs: Mapping, target: float) -> bool:
     """Compare in the scale of the climate capabilities, which HA may cache."""
     low = attrs.get("min_temp", -float("inf"))

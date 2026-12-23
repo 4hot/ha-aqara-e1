@@ -31,7 +31,7 @@ from .mqtt_status import mqtt_connected
 from .protection import member_policy, protection_options
 from .schedule import native_state
 from .switch_targets import async_targeted_switches, switch_command
-from .temperature import TemperatureFeed
+from .temperature import PendingSelection, TemperatureFeed
 from .window_detection import FIELD, PendingOff, WindowOverride
 
 _LOGGER = logging.getLogger(__name__)
@@ -56,6 +56,7 @@ class _Reload:
 
     manual: _Pending
     detector: PendingOff | None
+    selection: PendingSelection | None
 
 
 _RELOAD = HassKey[dict[str, dict[str, _Reload]]](f"{DOMAIN}.switch_confirmations")
@@ -81,8 +82,9 @@ def save_confirmations(
         detector = valve.detector.pending_off
         if detector and detector[1] < now:
             detector = None
-        if requests or detector:
-            pending[valve.detector.key] = _Reload(requests, detector)
+        selection = valve.feed.pending if valve.feed.policy == "auto" else None
+        if requests or detector or selection:
+            pending[valve.detector.key] = _Reload(requests, detector, selection)
     if pending:
         hass.data.setdefault(_RELOAD, {})[entry_id] = pending
 
@@ -154,6 +156,7 @@ class ValveRecovery:
     def watch_requests(self, pending: _Reload | None) -> Callable[[], None]:
         """Watch once per valve, including the time spent loading snapshots."""
         if pending:
+            self.feed.resume_selection(pending.selection)
             self._requests = pending.manual
             if self.detector.active:
                 self.detector.pending_off = pending.detector
@@ -550,6 +553,7 @@ class ValveRecovery:
                 self.feed.policy == "external"
                 or (self._incident or "sensor" in self._attempts)
                 and self.feed.policy == "auto"
+                and not self.feed.pending
             )
             and self.feed.room.mean is not None
             and self.feed.usable_input() is not None
@@ -573,6 +577,7 @@ class ValveRecovery:
                     continue
                 # Forget an older, opposite request and allow the first reading
                 # immediately after a positive external acknowledgement.
+                self.feed.pending = None
                 self.feed.reset()
                 domain, service, data = "select", "select_option", {"option": target}
             else:

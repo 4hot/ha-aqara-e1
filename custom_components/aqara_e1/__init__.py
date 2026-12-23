@@ -641,7 +641,7 @@ class Room:
         if valve := self._by_control.get(entity_id):
             if not valve.verify_identity(self):
                 return
-            if entity_id == valve.feed.select:
+            if entity_id == valve.feed.select and self.online():
                 valve.feed.acknowledge(event.data.get("new_state"))
             elif entity_id == valve.windows.climate:
                 valve.recovery.availability_changed()

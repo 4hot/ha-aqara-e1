@@ -20,7 +20,7 @@ from .const import (
     DOMAIN,
 )
 from .discovery import trusted_input
-from .setpoints import convert_target, matches_target, within_limits
+from .setpoints import matches_target, restored_target, within_limits
 
 
 def _reports_open(state: State | None) -> bool:
@@ -50,7 +50,7 @@ class Snapshot:
 
     def temperature_for(self, hass: HomeAssistant) -> float:
         """Convert only at use time so reloads never double-convert a target."""
-        return convert_target(self.temperature, hass.config.units.temperature_unit)
+        return restored_target(self.temperature, hass.config.units.temperature_unit)
 
     def matches_pause(self, state: State | None) -> bool:
         """A different intervention or a restored entity never confirms ours."""
