@@ -1,5 +1,6 @@
 // The browser loads the real bundled module. Only HA state and transport are simulated.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { browser } from "./browser.mjs";
 
@@ -1477,22 +1478,172 @@ describe("Commands awaiting device reports", () => {
     );
   }
 
-  async function reportUnits(page, fahrenheit) {
+  async function reportUnits(page, fahrenheit, temperature = fahrenheit ? 73 : 23) {
     const unit = fahrenheit ? "°F" : "°C";
     await page.evaluate((value) => { hass.config.unit_system.temperature = value; }, unit);
     await report(page, t2, "heat", {
       temperature_unit: unit,
-      temperature: fahrenheit ? 73 : 23,
+      temperature,
       min_temp: fahrenheit ? 41 : 5,
       max_temp: fahrenheit ? 86 : 30,
       target_temp_step: 0.5,
     });
   }
 
+  // Use the same HA readings and expected service arguments as the MQTT tests.
+  const steps = JSON.parse(readFileSync(new URL("../tests/dial-steps.json", import.meta.url), "utf8"));
+  assert.equal(steps.length, 6);
+  for (const { unit, native, target, next, previous } of steps) {
+    test(`E1 dial step from ${native} °C displayed as ${target} ${unit}`, async (t) => {
+      const { page, ring } = await linkedRing(t);
+      const fahrenheit = unit === "°F";
+      const exact = fahrenheit ? (native * 18 + 320) / 10 : native;
+      const power = page.locator(".e1-power");
+      await reportUnits(page, fahrenheit, target);
+      await ring.press("ArrowUp");
+      assert.deepEqual(await calls(page), temperatureCalls([next]));
+      // Move back through the original exact step before any reply arrives.
+      await ring.press("ArrowDown");
+      await ring.press("ArrowDown");
+      assert.deepEqual(await calls(page), temperatureCalls([next, exact, previous]));
+      // HA can skip intermediate replies and round the last one to whole °F.
+      const rounded = fahrenheit ? ({ 21: 69, 22: 71, 23: 72 })[native] : previous;
+      await report(page, t2, "heat", { temperature: rounded });
+      assert.equal(await power.getAttribute("aria-disabled"), "false");
+
+      // 72 °F after requesting 72.5 °F must return to 73.4 °F in one turn.
+      await startStep(page, ring, 1);
+      await page.mouse.up();
+      assert.deepEqual(await calls(page), temperatureCalls([next, exact, previous, exact]));
+      await report(page, t2, "heat", { temperature: target });
+      assert.equal(await power.getAttribute("aria-disabled"), "false");
+
+      // Some MQTT discovery payloads omit temp_step. A half-degree reply
+      // is also valid when HA has been configured to display that precision.
+      await report(page, t2, "heat", { target_temp_step: undefined });
+      await startStep(page, ring, -1);
+      await page.mouse.up();
+      assert.deepEqual(await calls(page), temperatureCalls([next, exact, previous, exact, previous]));
+      await report(page, t2, "heat", { temperature: Math.round(previous * 2) / 2 });
+      assert.equal(await power.getAttribute("aria-disabled"), "false");
+
+      if (fahrenheit && native === 22) {
+        await page.clock.install();
+        await report(page, t2, "heat", { temperature: 72 });
+        await ring.press("ArrowUp");
+        await report(page, t2, "heat", { current_temperature: 68 });
+        assert.equal(await power.getAttribute("aria-disabled"), "true");
+        await page.clock.fastForward(6100);
+        assert.equal(await power.getAttribute("aria-disabled"), "false");
+        assert.equal(await page.locator(".e1-error").isVisible(), false);
+        assert.deepEqual(await calls(page), temperatureCalls([next, exact, previous, exact, previous, next]));
+      }
+    });
+  }
+
+  for (const [target, key, language, warning] of [
+    [4, "ArrowDown", "en", "Target outside the allowed range. Wait for a new reading."],
+    [31, "ArrowUp", "ru", "Заданная температура вне диапазона. Дождитесь нового показания."],
+    [41, "ArrowUp", "uk", "Задана температура поза діапазоном. Зачекайте на нове показання."],
+    [55, "ArrowUp", "en", "Target outside the allowed range. Wait for a new reading."],
+  ]) {
+    test("Invalid target on dial " + target + " °C " + key, async (t) => {
+      const page = await openCard(t, { language });
+      const ring = page.locator(".e1-ring");
+      const glass = page.locator(".e1-glass");
+      await startStep(page, ring, 1);
+      assert.equal(await ring.getAttribute("data-turning"), "");
+      await report(page, t2, "heat", { temperature_unit: "°C", temperature: target, min_temp: 5, max_temp: 30 });
+      await page.mouse.up();
+      assert.equal(await ring.getAttribute("data-turning"), null);
+      assert.equal(await ring.getAttribute("aria-disabled"), "true");
+      assert.equal(await ring.getAttribute("aria-valuenow"), null);
+      assert.equal(await page.locator(".e1-power").getAttribute("aria-disabled"), "false");
+      await ring.press(key);
+      await startStep(page, ring, -1);
+      await page.mouse.up();
+      await glass.click();
+      assert.equal(await page.locator("#setpoint-value").innerText(), warning);
+      await glass.click();
+      assert.deepEqual(await calls(page), []);
+
+      // The boundary itself remains valid, and recovery never replays input.
+      const limit = key === "ArrowDown" ? 5 : 30;
+      await report(page, t2, "heat", { temperature: limit });
+      assert.equal(await ring.getAttribute("aria-disabled"), "false");
+      assert.equal(await ring.getAttribute("aria-valuenow"), String(limit));
+      await ring.press(key);
+      await report(page, t2, "heat", { temperature: 21 });
+      assert.deepEqual(await calls(page), []);
+      await ring.press("ArrowUp");
+      assert.deepEqual(await calls(page), temperatureCalls([21.5]));
+    });
+  }
+
+  for (const from of ["°C", "°F"]) {
+    for (const explicit of [true, false]) {
+      for (const pending of [true, false]) {
+        test(`Stale scale from ${from} declared=${explicit} pending=${pending}`, async (t) => {
+          const { page, ring } = await linkedRing(t);
+          const to = from === "°C" ? "°F" : "°C";
+          const initial = steps.find((s) => s.unit === from && s.native === 21);
+          const fresh = steps.find((s) => s.unit === to && s.native === (pending ? 23 : 21));
+          const attrs = ({ unit, target }) => ({
+            temperature: target,
+            temperature_unit: explicit ? unit : undefined,
+            min_temp: unit === "°F" ? 41 : 5,
+            max_temp: unit === "°F" ? 86 : 30,
+            target_temp_step: 0.5,
+          });
+          const system = (unit) => page.evaluate((temperature) => {
+            window.hass = { ...hass, config: { ...hass.config, unit_system: { temperature } } };
+            card.hass = hass;
+          }, unit);
+          await system(from);
+          await report(page, t2, "heat", attrs(initial));
+          if (pending) {
+            await stallServices(page);
+            await ring.press("ArrowUp");
+          } else {
+            await startStep(page, ring, 1);
+            assert.equal(await ring.getAttribute("data-turning"), "");
+          }
+          const sent = pending ? [initial.next] : [];
+          await system(to);
+          assert.equal(await ring.getAttribute("data-turning"), null);
+          if (pending) await page.evaluate(() => requests[0].reject(new Error("Previous scale")));
+          else await page.mouse.up();
+          assert.equal(await ring.getAttribute("aria-disabled"), "true");
+          assert.equal(await ring.getAttribute("aria-valuenow"), null);
+          assert.match(await page.locator(".e1-glass").getAttribute("aria-label"), /Ожидание обновления единиц/);
+          assert.equal(await page.locator(".e1-power").getAttribute("aria-disabled"), "false");
+          await ring.press("ArrowUp");
+          await startStep(page, ring, 1);
+          await page.mouse.up();
+
+          // A new unit alone, or even new limits with the old target, is insufficient.
+          await report(page, t2, "heat", { temperature_unit: explicit ? to : undefined });
+          assert.equal(await ring.getAttribute("aria-disabled"), "true");
+          await report(page, t2, "heat", { ...attrs(fresh), temperature: initial.target });
+          assert.equal(await ring.getAttribute("aria-disabled"), "true");
+
+          await report(page, t2, "heat", attrs(fresh));
+          assert.equal(await ring.getAttribute("aria-disabled"), "false");
+          assert.equal(await ring.getAttribute("aria-valuenow"), String(fresh.target));
+          assert.equal(await page.locator(".e1-error").isVisible(), false);
+          assert.deepEqual(await calls(page), temperatureCalls(sent));
+          await ring.press("ArrowUp");
+          assert.deepEqual(await calls(page), temperatureCalls([...sent, fresh.next]));
+          if (pending) await page.evaluate(() => requests[1].resolve());
+        });
+      }
+    }
+  }
+
   for (const startF of [false, true]) {
     for (const change of [false, true]) {
       const endF = change ? !startF : startF;
-      const first = startF ? 73.5 : 23.5;
+      const first = startF ? 74.3 : 23.5;
       test(`Unit update with pending target F=${startF} change=${change}`, async (t) => {
         const page = await openCard(t);
         const ring = page.locator(".e1-ring");
@@ -1503,7 +1654,8 @@ describe("Commands awaiting device reports", () => {
         const last = (await calls(page)).at(-1)[2].temperature;
         assert.ok(endF ? last >= 73 && last <= 76 : last >= 23 && last <= 25, "unexpected setpoint " + last);
         const base = endF ? 73 : 23;
-        assert.deepEqual(await calls(page), temperatureCalls([first, base + (change ? 0.5 : 1)]));
+        const second = endF ? (change ? 74.3 : 75.2) : (change ? 23.5 : 24);
+        assert.deepEqual(await calls(page), temperatureCalls([first, second]));
 
         // A limit or step change alone also invalidates the outstanding target.
         for (const scale of [{ min_temp: base - 10 }, { max_temp: base + 10 }, { target_temp_step: 1 }]) {
@@ -1656,3 +1808,56 @@ describe("Commands awaiting device reports", () => {
     }
   }
 });
+
+for (const language of ["en", "ru", "uk"]) {
+  test("Out-of-range explanation while off " + language, async (t) => {
+    const page = await openCard(t, { language });
+    const details = page.locator("#setpoint-value");
+    const ring = page.locator(".e1-ring");
+    const face = () => page.locator(".e1-value").innerHTML();
+    await page.locator(".e1-glass").click();
+    await report(page, t2, "off", { temperature: 21, min_temp: 5, max_temp: 30, temperature_unit: "°C" });
+    const validOff = await details.innerText();
+    const offFace = await face();
+    await report(page, t2, "off", { temperature: 31 });
+    const invalidOff = await details.innerText();
+    assert.equal(await face(), offFace);
+    assert.equal(await ring.getAttribute("aria-disabled"), "true");
+    await ring.press("ArrowUp");
+    await report(page, t2, "heat");
+    const invalidHeat = await details.innerText();
+    assert.equal(await ring.getAttribute("aria-disabled"), "true");
+    await ring.press("ArrowDown");
+    assert.notEqual(invalidHeat, validOff);
+    assert.equal(invalidOff, validOff + " · " + invalidHeat);
+    await report(page, t2, "off", { temperature: 21 });
+    assert.equal(await details.innerText(), validOff);
+    assert.equal(await face(), offFace);
+    assert.deepEqual(await calls(page), []);
+  });
+}
+
+for (const mode of ["manual", "auto"]) {
+  test("Preset keyboard after removing " + mode + " while Auto is focused", async (t) => {
+    const page = await openCard(t);
+    const trigger = icon(page, "preset");
+    await report(page, t2, "heat", { preset_mode: "away" });
+    await trigger.press("Enter");
+    await page.keyboard.press("End");
+    assert.ok(await option(page, "auto").evaluate((b) => b.matches(":focus")));
+    await report(page, t2, "heat", { preset_modes: ["manual", "auto", "away"].filter((m) => m !== mode) });
+    const expected = mode === "auto" ? "away" : "auto";
+    assert.ok(await option(page, expected).evaluate((b) => b.matches(":focus")));
+    await page.keyboard.press("Escape");
+    assert.ok(await presetMenu(page).isHidden());
+    assert.ok(await trigger.evaluate((b) => b.matches(":focus")));
+
+    // Losing every choice closes the menu and restores focus without a selection.
+    await page.keyboard.press("Enter");
+    assert.ok(await presetMenu(page).isVisible());
+    await report(page, t2, "heat", { preset_modes: [] });
+    assert.ok(await presetMenu(page).isHidden());
+    assert.ok(await trigger.evaluate((b) => b.matches(":focus")));
+    assert.deepEqual(await calls(page), []);
+  });
+}

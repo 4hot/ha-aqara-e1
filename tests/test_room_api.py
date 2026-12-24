@@ -31,7 +31,15 @@ async def _get(ws, entry_id="new"):
 
 
 def _message(draft, **extra):
+    settings = extra.get("settings", draft["settings"])
+    versions = draft["candidate_versions"]
     return {
+        "candidate_versions": {
+            name: versions[name]
+            for field in ("thermostats", "temperature_sensors", "windows")
+            for name in settings[field]
+            if name in versions
+        },
         "type": f"{DOMAIN}/room/save",
         **{k: draft[k] for k in ("entry_id", "version", "settings", "schedule")},
         **extra,

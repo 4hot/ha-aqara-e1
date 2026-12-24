@@ -145,6 +145,8 @@ def _resolve(
     selected: list[str],
     entry: config_entries.ConfigEntry | None = None,
     lost: tuple[str, ...] = (),
+    *,
+    schedule_enabled: bool | None = None,
 ) -> tuple[list[dict[str, str]], str | None]:
     """Resolve and check membership against all rooms, including their extra E1s."""
     if not selected:
@@ -212,7 +214,11 @@ def _resolve(
         existing[name] != requested[name] for name in existing.keys() & requested.keys()
     ):
         return [], "replaced_thermostat"
-    if entry.options.get(CONF_SCHEDULE, {}).get("enabled") and any(
+    # The HA thermostat form keeps the saved plan. The full room editor can
+    # disable it in the same revision that adds an E1 with its own program.
+    if schedule_enabled is None:
+        schedule_enabled = entry.options.get(CONF_SCHEDULE, {}).get("enabled", False)
+    if schedule_enabled and any(
         uid not in existing.values() and native_state(hass, name) is not False
         for name, uid in requested.items()
     ):

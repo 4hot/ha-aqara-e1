@@ -27,8 +27,8 @@ def _issue(hass, key):
     return ir.async_get(hass).async_get_issue(DOMAIN, f"detector_recovery_{key}")
 
 
-def _answers(hass, mqtt_mock):
-    _respond(hass, mqtt_mock)
+def _answers(hass, mqtt_mock, *, channel=TOPICS[0]):
+    _respond(hass, mqtt_mock, channel=channel)
     respond = mqtt_mock.async_publish.side_effect
 
     async def ack(topic, payload, *args, **kwargs):
@@ -176,13 +176,13 @@ async def test_only_the_detached_head_gets_its_detector_back(hass, mqtt_mock, fr
         for i in (0, 1):
             await _state(hass, i, FIELD, "off")
         key = _controller(entry, 1).key
-        await _report(hass, "internal", topic=TOPICS[1])
-        _answers(hass, mqtt_mock)
+        _answers(hass, mqtt_mock, channel=TOPICS[1])
         hass.config_entries.async_update_entry(
             entry, options={**entry.options, "extra_thermostats": []}
         )
         await hass.async_block_till_done()
         assert _sent(mqtt_mock) == [(f"{TOPICS[1]}/set/{FIELD}", "on")]
+        assert hass.states.is_state("select.radiator2", "internal")
         assert await _store(hass, key).async_load() is None
         assert (await _store(hass, entry.entry_id).async_load())[
             "uid"

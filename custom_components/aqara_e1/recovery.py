@@ -5,7 +5,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from homeassistant.components import mqtt, persistent_notification
+from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import EVENT_CALL_SERVICE
 from homeassistant.core import HomeAssistant, State, callback
@@ -27,11 +27,13 @@ from .const import (
 )
 from .discovery import mqtt_sibling
 from .guard import ValveGuard
+from .mqtt_status import mqtt_connected
 from .protection import member_policy, protection_options
-from .schedule import native_state
+from .schedule import PendingSchedule, ValveSchedule, native_state
 from .switch_targets import async_targeted_switches, switch_command
-from .temperature import TemperatureFeed
+from .temperature import PendingSelection, ProbeDelay, TemperatureFeed
 from .window_detection import FIELD, PendingOff, WindowOverride
+from .windows import PendingChoice, Ventilation
 
 _LOGGER = logging.getLogger(__name__)
 _SWITCHES = ("child_lock", "window_detection", "valve_detection", "schedule")
@@ -55,6 +57,10 @@ class _Reload:
 
     manual: _Pending
     detector: PendingOff | None
+    selection: PendingSelection | None
+    probe: ProbeDelay | None
+    schedule: PendingSchedule | None
+    choice: PendingChoice | None
 
 
 _RELOAD = HassKey[dict[str, dict[str, _Reload]]](f"{DOMAIN}.switch_confirmations")
@@ -66,12 +72,14 @@ def take_confirmations(hass: HomeAssistant, entry_id: str) -> dict[str, _Reload]
 
 
 def save_confirmations(
-    hass: HomeAssistant, entry_id: str, valves: Iterable["ValveRecovery"]
+    hass: HomeAssistant,
+    entry_id: str,
+    valves: Iterable[tuple["ValveRecovery", ValveSchedule, Ventilation]],
 ) -> None:
     """Retain only live expectations across a room reload in this HA process."""
     now = dt_util.utcnow()
     pending = {}
-    for valve in valves:
+    for valve, schedule, windows in valves:
         requests = {
             field: request
             for field, request in valve._requests.items()
@@ -80,8 +88,14 @@ def save_confirmations(
         detector = valve.detector.pending_off
         if detector and detector[1] < now:
             detector = None
-        if requests or detector:
-            pending[valve.detector.key] = _Reload(requests, detector)
+        selection = valve.feed.pending
+        probe = valve.feed.probe if valve.feed.cooling_down(now) else None
+        replies = schedule.pending_replies(now)
+        choice = windows.pending_choice(valve.detector.uid)
+        if requests or detector or selection or probe or replies or choice:
+            pending[valve.detector.key] = _Reload(
+                requests, detector, selection, probe, replies, choice
+            )
     if pending:
         hass.data.setdefault(_RELOAD, {})[entry_id] = pending
 
@@ -153,6 +167,7 @@ class ValveRecovery:
     def watch_requests(self, pending: _Reload | None) -> Callable[[], None]:
         """Watch once per valve, including the time spent loading snapshots."""
         if pending:
+            self.feed.resume_selection(pending.selection, pending.probe)
             self._requests = pending.manual
             if self.detector.active:
                 self.detector.pending_off = pending.detector
@@ -379,7 +394,7 @@ class ValveRecovery:
         state = self.hass.states.get(self.climate)
         return bool(
             (
-                mqtt.is_connected(self.hass)
+                mqtt_connected(self.hass)
                 if observing or self._guard is None
                 else self._online()
             )
@@ -542,17 +557,29 @@ class ValveRecovery:
         # The existing feed owns ordinary external selection, outage fallback
         # and health probes. During repair, wait for a fresh selector report.
         select = self.feed.select
-        if self.feed.policy == "internal" and self._read(select) != "internal":
+        now = dt_util.utcnow()
+        deadline = self.feed.fallback_at
+        # The protection retry budget must not mask the feed's original
+        # fallback deadline. Expiry hands the outstanding request back to
+        # the feed, even if a protection retry is due on this same tick.
+        repair_auto = (
+            self.feed.policy == "auto"
+            and (
+                "sensor" in self._attempts or (self._incident and not self.feed.pending)
+            )
+            and (deadline is None or now < deadline)
+            and ("sensor" not in self._failed or self.feed.pending is not None)
+        )
+        if self.feed.policy == "internal" and (
+            self.feed.pending or self._read(select) != "internal"
+        ):
             pending["sensor"] = (select, "internal")
         elif (
-            (
-                self.feed.policy == "external"
-                or (self._incident or "sensor" in self._attempts)
-                and self.feed.policy == "auto"
-            )
+            (self.feed.policy == "external" or repair_auto)
+            and not self.feed.cooling_down(now)
             and self.feed.room.mean is not None
             and self.feed.usable_input() is not None
-            and self._read(select) != "external"
+            and (self.feed.pending or self._read(select) != "external")
         ):
             pending["sensor"] = (select, "external")
         return pending
@@ -570,9 +597,11 @@ class ValveRecovery:
                     "external",
                 ) or not self.feed.identity.writable(name):
                     continue
-                # Forget an older, opposite request and allow the first reading
-                # immediately after a positive external acknowledgement.
+                # The recovery budget owns retries. The feed owns confirmation
+                # even if a room save changes the policy before the reply.
                 self.feed.reset()
+                if not self.feed.begin_selection(target, dt_util.utcnow()):
+                    continue
                 domain, service, data = "select", "select_option", {"option": target}
             else:
                 if value not in ("on", "off"):
@@ -636,6 +665,7 @@ class ValveRecovery:
 
     async def async_update(self, now: datetime) -> bool:
         """Return whether the ordinary temperature feed can run on this tick."""
+        self.feed.check_recipient()
         if not self._enabled:
             return True
         self.availability_changed()
@@ -698,7 +728,8 @@ class ValveRecovery:
             await self._send(ready)
         if self._failed or self._external_unavailable():
             await self._notify("failed")
-        elif not outstanding and recovered:
+        elif not outstanding and recovered and not self.feed.pending:
+            # Yielding to automatic fallback does not confirm the selector.
             await self._notify("ok")
         if not outstanding and completed and self._live() and not self._guard.blocked():
             await self._learn(now)

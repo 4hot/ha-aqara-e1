@@ -3,7 +3,6 @@
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
-from math import isfinite
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, State
@@ -20,6 +19,14 @@ from .const import (
     DOMAIN,
 )
 from .discovery import trusted_input
+from .restore_choice import RestoreChoice
+from .setpoints import (
+    confirms_target,
+    matches_target,
+    reported_target,
+    restored_target,
+    within_limits,
+)
 
 
 def _reports_open(state: State | None) -> bool:
@@ -47,6 +54,10 @@ class Snapshot:
     deferred: bool = False
     pause_confirmed: bool = False
 
+    def temperature_for(self, hass: HomeAssistant) -> float:
+        """Convert only at use time so reloads never double-convert a target."""
+        return restored_target(self.temperature, hass.config.units.temperature_unit)
+
     def matches_pause(self, state: State | None) -> bool:
         """A different intervention or a restored entity never confirms ours."""
         if not state or state.attributes.get("restored"):
@@ -55,7 +66,7 @@ class Snapshot:
             return (
                 state.state == "off"
                 and state.attributes.get("preset_mode") == self.preset
-                and state.attributes.get("temperature") == self.temperature
+                and matches_target(reported_target(state.attributes), self.temperature)
             )
         return (
             self.action == "away"
@@ -72,6 +83,16 @@ class Snapshot:
             elif ir.async_get(hass).async_get_issue(DOMAIN, f"disable_recovery_{key}"):
                 data = dict(data, deferred=True)
         return cls(**data)
+
+
+@dataclass(frozen=True)
+class PendingChoice:
+    """An outstanding user request, scoped to this E1 and ventilation cycle."""
+
+    uid: str
+    snapshot: Snapshot
+    target: float
+    retry_at: datetime
 
 
 def snapshot_store(hass: HomeAssistant, key: str) -> Store:
@@ -111,6 +132,9 @@ class Ventilation:
         self._retry_at: datetime | None = None
         self._attempts = 0
         self._unconfirmed = False
+        self._choice = RestoreChoice()
+        self._cancel_choice: Callable[[], None] | None = None
+        entry.async_on_unload(self._stop_choice)
 
     async def async_load(self) -> None:
         """Recover the snapshot. Count only uninterrupted, observed delays."""
@@ -195,7 +219,9 @@ class Ventilation:
         if opened is not None:
             self.awaiting_close = opened
         self.deadline = None
-        self.reset_attempts()
+        # Unknown → closed restarts the contact delay, not the old command.
+        # Only an observed opening begins a new ventilation cycle.
+        self.reset_attempts(keep_choice=opened is not True)
         self._skipped = False
         if opened and not self.saved:
             self.deadline = dt_util.utcnow() + self.open_delay
@@ -232,22 +258,48 @@ class Ventilation:
             self._skipped = True
             self.deadline = None
             return None
-        temperature = state.attributes.get("temperature")
+        temperature = reported_target(state.attributes)
         if (
             state.state != "heat"
             or preset not in ("manual", "auto", "away")
-            or not isinstance(temperature, (int, float))
-            or not isfinite(temperature)
-            or not state.attributes.get("min_temp", -float("inf"))
-            <= temperature
-            <= state.attributes.get("max_temp", float("inf"))
+            or temperature is None
             or not can_capture(state)
         ):
             return None
         return Snapshot(state.state, preset, temperature, self.action)
 
-    def reset_attempts(self) -> None:
-        """Allow another sequence on a new transition or reconnect."""
+    def _stop_choice(self) -> None:
+        if self._cancel_choice:
+            self._cancel_choice()
+            self._cancel_choice = None
+
+    def pending_choice(self, uid: str | None) -> PendingChoice | None:
+        """Pass only data across reload, never a listener or a command to send."""
+        if uid and self.saved and self._choice.target is not None and self._retry_at:
+            return PendingChoice(uid, self.saved, self._choice.target, self._retry_at)
+        return None
+
+    def resume_choice(self, uid: str | None, pending: PendingChoice | None) -> None:
+        """Await the same reply after reload, without extending its deadline."""
+        if (
+            not pending
+            or pending.uid != uid
+            or pending.snapshot != self.saved
+            or self.open is True
+        ):
+            return
+        self._choice = RestoreChoice(pending.target)
+        self._cancel_choice = self._choice.watch(self.hass, self.climate)
+        self._retry_at = pending.retry_at
+        self._attempts = 1
+        self._unconfirmed = dt_util.utcnow() >= pending.retry_at
+
+    def reset_attempts(self, *, keep_choice: bool = False) -> None:
+        """An outage alone cannot authorize a retry of the previous target."""
+        if keep_choice and self.saved and self._choice.target is not None:
+            return
+        self._stop_choice()
+        self._choice = RestoreChoice()
         self._attempts = 0
         self._retry_at = None
         self._unconfirmed = False
@@ -255,6 +307,10 @@ class Ventilation:
     def manually_resumed(self, state: State | None) -> bool:
         """Respect a manual restart after a confirmed intervention or Disable."""
         saved = self.saved
+        if saved and self.open is False and self._choice.target is not None:
+            # Follow the normal manual-resume path, including a schedule
+            # override. The initial HEAT report may still show the old target.
+            return self._choice.confirmed(state)
         if (
             not saved
             or not (saved.deferred or saved.pause_confirmed)
@@ -267,15 +323,14 @@ class Ventilation:
         if state.state == "off":
             return saved.action == "away" and saved.pause_confirmed
         preset = state.attributes.get("preset_mode")
-        target = state.attributes.get("temperature")
+        target = reported_target(state.attributes)
         return (
             state.state == "heat"
             and (
                 preset in ("manual", "auto")
                 or (saved.action == "off" and preset == "away")
             )
-            and type(target) in (int, float)
-            and isfinite(target)
+            and target is not None
         )
 
     async def async_finish(self) -> None:
@@ -318,6 +373,12 @@ class Ventilation:
         """Save before changing anything. Clear only on a matching state report."""
         if self.open is None or self._skipped or self._review:
             return
+        if self._choice.target is not None:
+            # A command is not an acknowledgment. Keep the snapshot while
+            # the E1 answers, without retrying the superseded temperature.
+            if self._retry_at and now >= self._retry_at:
+                self._unconfirmed = True
+            return
         if self.deadline and now < self.deadline:
             return
         state = self.hass.states.get(self.climate)
@@ -326,7 +387,7 @@ class Ventilation:
             or state.state not in ("heat", "off")
             or state.attributes.get("restored")
         ):
-            self.reset_attempts()
+            self.reset_attempts(keep_choice=True)
             return
 
         if self.open:
@@ -376,6 +437,7 @@ class Ventilation:
         if not (saved := self.saved):
             return
         deadline = self.deadline
+        unit = self.hass.config.units.temperature_unit
 
         def ready() -> bool:
             # A contact, timer or fault can change between service calls,
@@ -383,6 +445,7 @@ class Ventilation:
             return (
                 self.open is False
                 and self.deadline == deadline
+                and self.hass.config.units.temperature_unit == unit
                 and self._can_write()
                 and can_intervene()
                 and all(
@@ -396,13 +459,26 @@ class Ventilation:
             return
         mode_ok = state.state == saved.mode
         preset_ok = state.attributes.get("preset_mode") == saved.preset
-        target = saved.temperature if restore_target is None else restore_target
-        target_ok = state.attributes.get("temperature") == target
+        target = (
+            saved.temperature_for(self.hass)
+            if restore_target is None
+            else restore_target
+        )
+        if not within_limits(state.attributes, target):
+            return
+        reported = reported_target(state.attributes)
+        # Allow rounding only after an attempt, not when deciding whether
+        # to issue a fresh half-degree command.
+        target_ok = (confirms_target if self._attempts else matches_target)(
+            reported, target
+        )
         if mode_ok and preset_ok and target_ok:
             await self.async_finish()
             return
         if not self._start_attempt(now):
             return
+        if not self._cancel_choice:
+            self._cancel_choice = self._choice.watch(self.hass, self.climate)
         # Z2M uses one converter for mode and preset. Send individual commands.
         # Re-check the deadline between calls in case a contact reopens.
         if saved.deferred or saved.pause_confirmed:
@@ -410,6 +486,9 @@ class Ventilation:
             # own partial result. Do not treat it as a new decision on retry.
             restoring = replace(saved, deferred=False, pause_confirmed=False)
             await self.store.async_save(asdict(restoring))
+            if self._choice.target is not None:
+                self.saved = restoring
+                return
             if self.hass.states.get(self.climate) is not state or not ready():
                 self.reset_attempts()
                 await self.store.async_save(asdict(saved))
@@ -417,11 +496,15 @@ class Ventilation:
             self.saved = restoring
         if not mode_ok:
             await self._command("set_hvac_mode", hvac_mode=saved.mode)
+        if self._choice.target is not None:
+            return
         if not ready():
             self.reset_attempts()
             return
         if not preset_ok or not mode_ok:
             await self._command("set_preset_mode", preset_mode=saved.preset)
+        if self._choice.target is not None:
+            return
         if ready():
             await self._command("set_temperature", temperature=target)
         else:

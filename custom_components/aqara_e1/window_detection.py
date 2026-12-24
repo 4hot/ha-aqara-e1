@@ -5,7 +5,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 
-from homeassistant.components import mqtt, persistent_notification
+from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry, ConfigEntryDisabler
 from homeassistant.const import (
     EVENT_CALL_SERVICE,
@@ -27,6 +27,7 @@ from homeassistant.util.hass_dict import HassKey
 
 from .const import CONF_EXTRA_THERMOSTATS, CONF_UNIQUE_ID, CONF_WINDOWS, DOMAIN
 from .discovery import mqtt_sibling
+from .mqtt_status import mqtt_connected
 from .protection import CONF_PROTECTION, member_policy, protection_options
 from .switch_targets import async_targeted_switches, switch_command
 
@@ -402,7 +403,7 @@ async def async_release_detector(
 
     def same_valve(candidate: str) -> bool:
         return bool(
-            mqtt.is_connected(hass)
+            mqtt_connected(hass)
             and _identity(hass, uid, candidate) == data
             and (current := registry.async_get(data["climate"]))
             and _live(hass, current.entity_id) in ("heat", "off")

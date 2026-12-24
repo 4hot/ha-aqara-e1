@@ -36,6 +36,7 @@ PUBLIC_PATTERNS = (
     "releases/*.md",
     "scripts/*.py",
     "tests/*.py",
+    "tests/dial-steps.json",
 )
 
 

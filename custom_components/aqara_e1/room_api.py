@@ -4,7 +4,6 @@ import asyncio
 from hashlib import sha256
 
 from homeassistant import config_entries
-from homeassistant.components import mqtt
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
@@ -32,6 +31,7 @@ from .const import (
     DOMAIN,
 )
 from .discovery import bind_inputs, input_identity, trusted_input
+from .mqtt_status import mqtt_connected
 from .protection import (
     CONF_PROTECTION,
     member_policy,
@@ -85,15 +85,8 @@ def _name(hass, entity_id):
     return state.name if state else entity_id
 
 
-def _connected(hass):
-    try:
-        return mqtt.is_connected(hass)
-    except (KeyError, AttributeError):
-        return False
-
-
 def snapshot(hass: HomeAssistant, entry: ConfigEntry | None) -> dict:
-    """Version picker identities, never transient readings or diagnostic states."""
+    """Track the room separately from devices that the user could add."""
     registry = er.async_get(hass)
     thermostats = flow._thermostats(hass)
     selected = _members(entry)
@@ -176,8 +169,19 @@ def snapshot(hass: HomeAssistant, entry: ConfigEntry | None) -> dict:
         if entry
         else []
     )
-    token = [entry.as_dict() if entry else "new", sorted(identities), hidden, lost]
-    connected = entry.runtime_data.connected if entry else _connected(hass)
+    # The room revision covers every current binding, even if a draft removes it.
+    # An unselected candidate only matters once the user adds it to the draft.
+    bound = set(selected)
+    for field in _INPUTS:
+        bound.update(options.get(field, []))
+    bindings = sorted(item for item in identities if item[0] in bound)
+    token = [entry.as_dict() if entry else "new", bindings, hidden, lost]
+    candidate_versions = {
+        item[0]: sha256(json_bytes(item)).hexdigest()
+        for item in identities
+        if item[0] not in bound
+    }
+    connected = entry.runtime_data.connected if entry else mqtt_connected(hass)
     return {
         "entry_id": entry.entry_id if entry else "new",
         "title": entry.title if entry else "",
@@ -188,9 +192,18 @@ def snapshot(hass: HomeAssistant, entry: ConfigEntry | None) -> dict:
         "mqtt_connected": connected,
         "settings": settings,
         "candidates": candidates,
+        "candidate_versions": candidate_versions,
         "hidden": hidden,
         "lost": lost,
     }
+
+
+def _current(room: dict, msg: dict) -> bool:
+    """Recheck additions as well as current bindings across a native handoff."""
+    return room["version"] == msg["version"] and all(
+        room["candidate_versions"].get(name) == revision
+        for name, revision in msg.get("candidate_versions", {}).items()
+    )
 
 
 def _validate(hass, entry, original, msg):
@@ -203,6 +216,13 @@ def _validate(hass, entry, original, msg):
             isinstance(v, str) for v in raw[key]
         ):
             raise RoomError("invalid_settings")
+        # Even helpers without a registry ID have a revision. Never silently
+        # bind a new owner of the same name when the editor omitted its token.
+        for name in raw[key]:
+            if name in original["candidate_versions"] and name not in msg.get(
+                "candidate_versions", {}
+            ):
+                raise RoomError("conflict")
     if any(type(raw[k]) is not type(v) for k, v in _DEFAULTS.items()):
         raise RoomError("invalid_settings")
     if (
@@ -220,7 +240,18 @@ def _validate(hass, entry, original, msg):
     removed = set(_members(entry)) - set(selected)
     if entry and not removed.issubset(entry.runtime_data.controllers):
         raise RoomError("unavailable")
-    devices, error = flow._resolve(hass, flow._thermostats(hass), selected, entry, lost)
+    try:
+        schedule = validate_schedule(msg["schedule"])
+    except ValueError as exc:
+        raise RoomError("invalid_schedule") from exc
+    devices, error = flow._resolve(
+        hass,
+        flow._thermostats(hass),
+        selected,
+        entry,
+        lost,
+        schedule_enabled=schedule["enabled"],
+    )
     if error:
         raise RoomError(error)
     for field in _INPUTS:
@@ -240,10 +271,7 @@ def _validate(hass, entry, original, msg):
         )
     except ValueError as exc:
         raise RoomError("invalid_protection") from exc
-    try:
-        values[CONF_SCHEDULE] = validate_schedule(msg["schedule"])
-    except ValueError as exc:
-        raise RoomError("invalid_schedule") from exc
+    values[CONF_SCHEDULE] = schedule
     confirm = sorted([*lost, *original["hidden"]])
     if sorted(msg.get("confirm", [])) != confirm:
         raise RoomError("confirm_removal", entities=confirm)
@@ -258,12 +286,12 @@ def _validate(hass, entry, original, msg):
     return devices, options
 
 
-async def _schedule(hass, entry, devices, version):
+async def _schedule(hass, entry, devices, msg):
     """Do not write to newly selected or removed E1s during a schedule handoff."""
     members = _members(entry)
     added = [d[CONF_CLIMATE] for d in devices if d[CONF_CLIMATE] not in members]
     if added and (
-        not _connected(hass)
+        not mqtt_connected(hass)
         or any(native_state(hass, name) is not False for name in added)
     ):
         raise RoomError("native_schedule")
@@ -279,13 +307,15 @@ async def _schedule(hass, entry, devices, version):
             or entry.state is not ConfigEntryState.LOADED
             or entry.runtime_data is not room
             or not room.online()
-            or snapshot(hass, entry)["version"] != version
+            or not _current(snapshot(hass, entry), msg)
             or any(native_state(hass, name) is not False for name in added)
         ):
             return False
         lost = flow._lost_extras(hass, entry, names)
         return (
-            flow._resolve(hass, flow._thermostats(hass), names, entry, lost)[0]
+            flow._resolve(
+                hass, flow._thermostats(hass), names, entry, lost, schedule_enabled=True
+            )[0]
             == devices
         )
 
@@ -360,11 +390,11 @@ async def _update(hass, entry, options):
 async def save(hass: HomeAssistant, entry: ConfigEntry | None, msg: dict) -> dict:
     """Validate a revision of all tabs before any device or storage operation."""
     original = snapshot(hass, entry)
-    if msg["version"] != original["version"]:
+    if not _current(original, msg):
         raise RoomError("conflict")
     devices, options = _validate(hass, entry, original, msg)
     if options[CONF_SCHEDULE]["enabled"]:
-        await _schedule(hass, entry, devices, msg["version"])
+        await _schedule(hass, entry, devices, msg)
     if entry is None:
         try:
             entry = await flow.async_create_room(hass, devices, options)

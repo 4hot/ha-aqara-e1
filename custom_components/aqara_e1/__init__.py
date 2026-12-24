@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from collections.abc import Callable, Iterator, Mapping
+from contextlib import ExitStack
 from datetime import datetime, timedelta
 from hashlib import sha256
 
@@ -17,7 +18,6 @@ from homeassistant.helpers.event import (
     async_track_entity_registry_updated_event,
     async_track_point_in_utc_time,
     async_track_state_change_event,
-    async_track_state_report_event,
     async_track_time_interval,
 )
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
@@ -36,19 +36,22 @@ from .const import (
     DOMAIN,
 )
 from .discovery import ValveIdentity, bind_inputs, trusted_input
+from .mqtt_status import mqtt_connected
 from .panel import async_setup_panel
 from .recovery import (
     ValveRecovery,
-    recovery_store,
     save_confirmations,
     take_confirmations,
 )
 from .removal import (
+    ReleaseLinks,
     async_clear_disabled_issue,
     async_disable_room,
     async_release,
+    take_release_links,
     track_release_diagnostics,
     watch_pending_unload,
+    watch_release_links,
 )
 from .schedule import (
     ValveSchedule,
@@ -218,7 +221,7 @@ class E1Controller(DataUpdateCoordinator):
                         # Resolve the current interval before restoring, even when
                         # several scheduled transitions happened with the window open.
                         restore_target = await self.schedule.async_target(
-                            now, saved.temperature
+                            now, saved.temperature_for(self.hass)
                         )
                         if (
                             self.schedule.plan is not plan
@@ -252,6 +255,7 @@ class E1Controller(DataUpdateCoordinator):
                         or self.recovery.awaiting_native_off()
                         or room.sync.isolated(self.windows.climate)
                         or room.sync.waiting(self.windows.climate)
+                        or room.sync.awaiting_override(self.windows.climate)
                     )
 
                 if room.online() and self.verify_identity(room):
@@ -362,7 +366,11 @@ class Room:
             trusted = self.trusted(entity_id)
             state = self.hass.states.get(entity_id) if trusted else None
             saved = valve.windows.saved
-            fallback = saved.temperature if saved and saved.preset == "manual" else None
+            fallback = (
+                saved.temperature_for(self.hass)
+                if saved and saved.preset == "manual"
+                else None
+            )
             members.append(
                 {
                     "name": state.name if state else entity_id,
@@ -450,11 +458,14 @@ class Room:
                 )
             )
             await async_keep_detector_edits(detectors, edited)
-        self.connected = mqtt.is_connected(self.hass)
+        self.connected = mqtt_connected(self.hass)
         self.temperature.start(self.hass, dt_util.utcnow())
         awaiting_close = self.sync.awaiting_close(self._entry.entry_id)
         for valve in valves:
             valve.windows.start(awaiting_close=awaiting_close)
+            if (saved := pending.get(valve.key)) and valve.identity.matches():
+                valve.schedule.resume_replies(saved.schedule)
+                valve.windows.resume_choice(valve.recovery.detector.uid, saved.choice)
             self._entry.async_on_unload(
                 valve.recovery.start(
                     self.sync.guard(valve.windows.climate),
@@ -464,9 +475,6 @@ class Room:
         for unsubscribe in (
             *self.sync.start(self._guard_changed, self._entry.entry_id),
             async_track_state_change_event(self.hass, watch, self._changed),
-            async_track_state_report_event(
-                self.hass, [valve.feed.select for valve in valves], self._reported
-            ),
             async_track_time_interval(self.hass, self._wake, timedelta(minutes=1)),
             mqtt.async_subscribe_connection_status(self.hass, self._connection),
             self._stop,
@@ -492,7 +500,9 @@ class Room:
             self._cancel_deadline()
             self._cancel_deadline = None
 
-    async def async_release_removed(self, edited: set[str]) -> None:
+    async def async_release_removed(
+        self, edited: set[str], links: ReleaseLinks
+    ) -> None:
         """Only release dropped members. Renaming or reordering keeps ownership."""
         members = {
             extra[CONF_UNIQUE_ID]
@@ -548,7 +558,6 @@ class Room:
         async def release(extra):
             valve = self.controllers[extra[CONF_CLIMATE]]
             async with valve._lock:
-                await recovery_store(self.hass, valve.key).async_remove()
                 await async_release(
                     self.hass,
                     valve.key,
@@ -556,6 +565,8 @@ class Room:
                     extra[CONF_UNIQUE_ID],
                     self._contacts,
                     edited=edited,
+                    links=links,
+                    selection=valve.feed.pending,
                     bindings=self._bindings,
                 )
 
@@ -578,7 +589,7 @@ class Room:
         for valve in self.controllers.values():
             valve.feed.reset()
             valve.recovery.availability_changed()
-            valve.windows.reset_attempts()
+            valve.windows.reset_attempts(keep_choice=True)
             valve.schedule.interrupted()
         self._wake()
 
@@ -618,17 +629,6 @@ class Room:
                 self._dispatch(valve)
 
     @callback
-    def _reported(self, event) -> None:
-        """A rapid reversal can confirm external without changing HA's cached state."""
-        valve = self._by_control[event.data["entity_id"]]
-        if (
-            self.online()
-            and valve.verify_identity(self)
-            and valve.feed.acknowledge(event.data["new_state"])
-        ):
-            self._dispatch(valve)
-
-    @callback
     def _changed(self, event) -> None:
         if self.stopped:
             return
@@ -636,15 +636,23 @@ class Room:
         if valve := self._by_control.get(entity_id):
             if not valve.verify_identity(self):
                 return
-            if entity_id == valve.feed.select:
-                valve.feed.acknowledge(event.data.get("new_state"))
+            if entity_id == valve.feed.select and self.online():
+                valve.feed.acknowledge(
+                    event.data.get("old_state"), event.data.get("new_state")
+                )
             elif entity_id == valve.windows.climate:
                 valve.recovery.availability_changed()
                 old, new = event.data.get("old_state"), event.data.get("new_state")
                 if self.connected:
                     valve.windows.observe_pause(new)
                 peers = self.sync.observe(
-                    entity_id, old, new, ventilating=valve.windows.saved is not None
+                    entity_id,
+                    old,
+                    new,
+                    ventilating=valve.windows.saved is not None,
+                    opening_delay=(
+                        self.online() and valve.windows.phase == "waiting_open"
+                    ),
                 )
                 for peer in peers:
                     self._dispatch(self.controllers[peer])
@@ -678,6 +686,7 @@ class Room:
         deadlines = [
             self.temperature.fallback_at,
             *(v.feed.fallback_at for v in self.controllers.values()),
+            *(v.feed.probe_at for v in self.controllers.values()),
             *(v.schedule.resume_at for v in self.controllers.values()),
             *(v.recovery.deadline for v in self.controllers.values()),
             next_boundary(now)
@@ -756,6 +765,7 @@ def _recover_bindings(hass: HomeAssistant, entry: E1Entry) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: E1Entry) -> bool:
     """Start one entry per room, including existing single-radiator entries."""
+    take_release_links(hass, entry.entry_id)
     if not await mqtt.async_wait_for_mqtt_client(hass):
         raise ConfigEntryNotReady("MQTT is not ready")
     from .config_flow import group_title
@@ -794,36 +804,45 @@ async def _reload(hass: HomeAssistant, entry: E1Entry) -> None:
 
 async def async_unload_entry(hass: HomeAssistant, entry: E1Entry) -> bool:
     """Cancel listeners and timers while retaining active ventilation cycles."""
-    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
-        return False
     room = entry.runtime_data
     uids = {valve.recovery.detector.uid for valve in room.controllers.values()}
-    with track_detector_edits(hass, uids) as edited:
+    with ExitStack() as listeners, track_detector_edits(hass, uids) as edited:
+        links = watch_release_links(hass, listeners, uids)
+        if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+            return False
         room._stop()
-        await room.async_release_removed(edited)
+        await room.async_release_removed(edited, links)
         if entry.disabled_by is ConfigEntryDisabler.USER:
-            await async_disable_room(hass, entry, _members(entry), edited)
+            await async_disable_room(hass, entry, _members(entry), edited, links)
         elif entry.disabled_by is None:
             save_confirmations(
-                hass, entry.entry_id, (v.recovery for v in room.controllers.values())
+                hass,
+                entry.entry_id,
+                (
+                    (v.recovery, v.schedule, v.windows)
+                    for v in room.controllers.values()
+                ),
             )
-            watch_pending_unload(hass, entry, uids)
+            watch_pending_unload(hass, entry, listeners, links)
     return True
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: E1Entry) -> None:
     """HA already unloaded the room and discarded its runtime data."""
     forget_pauses(hass, entry.entry_id)
-    take_confirmations(hass, entry.entry_id)
+    pending = take_confirmations(hass, entry.entry_id)
     uids = {
         member.get(CONF_UNIQUE_ID, entry.unique_id) for _, member in _members(entry)
     }
     with (
+        ExitStack() as listeners,
         track_release_diagnostics(hass, uids),
         track_detector_edits(hass, uids) as edited,
     ):
+        links = watch_release_links(
+            hass, listeners, uids, take_release_links(hass, entry.entry_id)
+        )
         await asyncio.gather(
-            *(recovery_store(hass, key).async_remove() for key, _ in _members(entry)),
             *(
                 async_release(
                     hass,
@@ -832,6 +851,9 @@ async def async_remove_entry(hass: HomeAssistant, entry: E1Entry) -> None:
                     controls.get(CONF_UNIQUE_ID, entry.unique_id),
                     entry.options.get(CONF_WINDOWS, []),
                     edited=edited,
+                    links=links,
+                    selection=pending[key].selection if key in pending else None,
+                    was_disabled=entry.disabled_by is not None,
                     bindings=entry.options.get(CONF_INPUT_BINDINGS),
                 )
                 for key, controls in _members(entry)

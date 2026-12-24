@@ -48,7 +48,14 @@ def test_readings():
 
 def climate(hass, mode="heat", preset="auto", temperature=21.5):
     hass.states.async_set(
-        CLIMATE, mode, {"preset_mode": preset, "temperature": temperature}
+        CLIMATE,
+        mode,
+        {
+            "preset_mode": preset,
+            "temperature": temperature,
+            "min_temp": 5,
+            "max_temp": 30,
+        },
     )
 
 
@@ -235,6 +242,18 @@ async def test_updates_disconnect_and_unload(hass, room):
     assert len(values) == 3
     async_dispatcher_send(hass, mqtt.MQTT_CONNECTION_STATE, True)
     await advance(1, 0, "on")
+    # The unconfirmed internal request predates this broker session. A
+    # cached external value cannot stand in for the reply to its reversal.
+    assert [c.data["option"] for c in calls["select_option"]] == [
+        "internal",
+        "external",
+    ]
+    assert len(values) == 3
+    hass.states.async_set("select.source", "internal")
+    await advance(1)
+    assert len(values) == 3
+    hass.states.async_set("select.source", "external")
+    await advance(1)
     assert len(values) == 4 and values[-1].data["value"] == 22
     assert await hass.config_entries.async_unload(entry.entry_id)
     await advance(600)
@@ -323,6 +342,22 @@ async def test_default_outage_delay_and_recovery_before_ack(hass, room):
     await advance(1)
     assert [c.data["option"] for c in commands] == ["internal", "external"]
     hass.states.async_set(SOURCE, "22.7", CELSIUS)
+    await advance(1)
+    assert not values
+    # HA can refresh the very same value, update only metadata, or replay
+    # it when availability returns. None proves the E1 switched modes.
+    for mode, attrs in (
+        ("external", {}),
+        ("external", {"friendly_name": "Kitchen"}),
+        ("unavailable", {}),
+        ("external", {}),
+        ("unknown", {}),
+        ("external", {}),
+    ):
+        hass.states.async_set("select.source", mode, attrs)
+        await advance(1)
+        assert not values
+    hass.states.async_set("select.source", "internal")
     await advance(1)
     assert not values
     hass.states.async_set("select.source", "external")

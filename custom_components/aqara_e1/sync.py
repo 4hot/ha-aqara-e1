@@ -5,10 +5,10 @@ from collections import deque
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from math import isfinite
 from typing import TypeGuard
 
-from homeassistant.core import HomeAssistant, State
+from homeassistant.const import EVENT_CALL_SERVICE, UnitOfTemperature
+from homeassistant.core import Event, HomeAssistant, State, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
@@ -30,6 +30,15 @@ from .schedule import (
     manual_target,
     native_state,
 )
+from .setpoints import (
+    confirms_target,
+    convert_target,
+    reported_target,
+    restored_target,
+    same_target,
+    target_unit,
+    within_limits,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -50,6 +59,7 @@ class _Reply:
 
     deadline: datetime
     before_away: bool = False
+    override_from: str | None = None
 
 
 type _Replies = dict[Value, deque[_Reply]]
@@ -60,13 +70,38 @@ def _active(replies: _Replies) -> bool:
     return any(not queue[-1].before_away for queue in replies.values())
 
 
+def _reply_key(replies: _Replies, value: Value | None) -> Value | None:
+    """Queue temperatures in °C, but recognize HA's displayed replies in either scale."""
+    if value in replies:
+        return value
+    if not isinstance(value, (int, float)):
+        return None
+    # Two distinct E1 steps may share a whole-degree reading. Consume
+    # only one confirmation, keeping the other request's original timeout.
+    return min(
+        (
+            request
+            for request in replies
+            if isinstance(request, (int, float)) and confirms_target(value, request)
+        ),
+        key=lambda request: replies[request][0].deadline,
+        default=None,
+    )
+
+
+def _unchanged(key: str, left: Value | None, right: Value | None) -> bool:
+    """A unit change alone is neither a dial edit nor a fresh confirmation."""
+    return same_target(left, right) if key == "temperature" else left == right
+
+
 def _consume(replies: _Replies, value: Value) -> bool:
     """Match one report to the oldest unexpired command for this value."""
-    if not (deadlines := replies.get(value)):
+    if (request := _reply_key(replies, value)) is None:
         return False
+    deadlines = replies[request]
     deadlines.popleft()
     if not deadlines:
-        del replies[value]
+        del replies[request]
     return True
 
 
@@ -84,26 +119,28 @@ def _value(state: State, key: str) -> Value | None:
     value = state.attributes.get(key)
     if key == "preset_mode":
         return value if value in ("manual", "auto", "away") else None
-    if isinstance(value, (int, float)) and isfinite(value):
-        return value
-    return None
+    return reported_target(state.attributes)
 
 
 def _setpoint(state: State | None) -> float | None:
     """A trustworthy manual setpoint, including a powered-off E1."""
     if not _available(state) or _value(state, "preset_mode") != "manual":
         return None
-    value = _value(state, "temperature")
-    low = state.attributes.get("min_temp")
-    high = state.attributes.get("max_temp")
-    if (
-        isinstance(value, (int, float))
-        and isinstance(low, (int, float))
-        and isinstance(high, (int, float))
-        and low <= value <= high
-    ):
-        return value
-    return None
+    return reported_target(state.attributes)
+
+
+@dataclass(frozen=True)
+class _UserTarget:
+    """Evidence for a direct HA edit, never a command to send on its own."""
+
+    context_id: str
+    target: float
+    until: datetime
+
+
+@callback
+def _temperature_call(data: Mapping) -> bool:
+    return data["domain"] == "climate" and data["service"] == "set_temperature"
 
 
 @dataclass(frozen=True)
@@ -173,6 +210,10 @@ class RoomSync:
             member: {} for member in members
         }
         self._expected: dict[tuple[str, str], _Replies] = {}
+        self._user_targets: dict[str, _UserTarget] = {}
+        # A whole-degree display may not change when moving back from a
+        # half step. Keep this hint only for deduplicating peer commands.
+        self._rounded_steps: dict[str, float] = {}
         self._before_offline: dict[str, dict[str, Value | None]] = {}
         self._away = {member: AwayTransition() for member in members}
         self._resume_at: dict[str, datetime | None] = {}
@@ -260,7 +301,9 @@ class RoomSync:
 
     def _discard_edits(self, name: str, *, keep_confirmations: bool = False) -> None:
         """Cancel both directions, including edits queued behind a peer lock."""
+        self._user_targets.pop(name, None)
         self._pending[name].clear()
+        self._rounded_steps.pop(name, None)
         for pending in self._pending.values():
             for key, (origin, _) in list(pending.items()):
                 if origin == name:
@@ -284,6 +327,11 @@ class RoomSync:
             self._minimum_until.pop(name, None)
             self._members[name].preserve_manual()
             changed(name)
+
+        # A schedule can be enabled live, including in a single-valve room.
+        yield self.hass.bus.async_listen(
+            EVENT_CALL_SERVICE, self._requested, event_filter=_temperature_call
+        )
 
         room = self.hass.data.get(_PAUSES, {}).pop(entry_id, None)
         now = dt_util.utcnow()
@@ -328,8 +376,10 @@ class RoomSync:
                     and pause.minimum_until > now
                     and (
                         not _available(state)
-                        or _value(state, "temperature")
-                        == state.attributes.get("min_temp")
+                        or same_target(
+                            _value(state, "temperature"),
+                            state.attributes.get("min_temp"),
+                        )
                     )
                 ):
                     # Retain evidence for a late OFF. Never replay a previous
@@ -337,6 +387,54 @@ class RoomSync:
                     self._minimum_until[name] = pause.minimum_until
                     self._last_manual[name] = pause.manual
             yield guard.start(isolate, diagnostic)
+
+    @callback
+    def _requested(self, event: Event) -> None:
+        """Disambiguate a direct user choice that matches an outstanding echo."""
+        data = event.data["service_data"]
+        name = data.get("entity_id")
+        if isinstance(name, list) and len(name) == 1:
+            name = name[0]
+        if not isinstance(name, str) or name not in self._members:
+            return
+        self._user_targets.pop(name, None)
+        if not event.context.user_id or self.isolated(name):
+            return
+        try:
+            target = float(data["temperature"])
+        except (KeyError, ValueError, TypeError, OverflowError):
+            return
+        if not (5 <= target <= 30 or 41 <= target <= 86):
+            return
+        schedule = self._members[name]
+        if not (
+            schedule.active
+            or schedule.expects(target)
+            or (not self._paused() and self._outstanding(name, "temperature"))
+        ):
+            return
+        # Core can reuse the service context for unrelated MQTT reports
+        # over the next five seconds. Require the actual matching state too.
+        self._user_targets[name] = _UserTarget(
+            event.context.id, target, dt_util.utcnow() + timedelta(seconds=5)
+        )
+
+    def _confirmed_edit(self, source: str, new: State, value: Value) -> bool:
+        """A new user choice may intentionally repeat an older mirrored value."""
+        edit = self._user_targets.get(source)
+        if not edit:
+            return False
+        if dt_util.utcnow() > edit.until:
+            self._user_targets.pop(source)
+            return False
+        if (
+            new.context.id != edit.context_id
+            or not new.context.user_id
+            or not confirms_target(value, edit.target)
+        ):
+            return False
+        del self._user_targets[source]
+        return True
 
     def guard(self, member: str) -> ValveGuard:
         """Share the same validated diagnostics with settings recovery."""
@@ -349,8 +447,8 @@ class RoomSync:
         return (
             name not in self._repairs
             or _value(state, "preset_mode") == "away"
-            or value != state.attributes.get("min_temp")
-            or self._repairs[name] == value
+            or not same_target(value, state.attributes.get("min_temp"))
+            or same_target(self._repairs[name], value)
         )
 
     def isolated(self, member: str) -> bool:
@@ -361,6 +459,8 @@ class RoomSync:
 
     def pause_for_contact(self) -> None:
         """Stop mirroring immediately without losing an unfinished Away return."""
+        self._user_targets.clear()
+        self._rounded_steps.clear()
         for changes in self._pending.values():
             changes.clear()
         for transition in self._away.values():
@@ -371,6 +471,8 @@ class RoomSync:
 
     def reset(self, *, keep_confirmations: bool = False) -> None:
         """Discard commands, retaining the deadline for a delayed reset report."""
+        self._user_targets.clear()
+        self._rounded_steps.clear()
         for changes in self._pending.values():
             changes.clear()
         if not keep_confirmations:
@@ -416,7 +518,7 @@ class RoomSync:
             before = _value(old, key) if _available(old) else previous.get(key)
             # A cached Heat accompanying a sensor update is not the answer
             # to the second of two still outstanding Off and Heat commands.
-            if value is not None and value != before:
+            if value is not None and not _unchanged(key, value, before):
                 _consume(self._outstanding(source, key), value)
 
     @property
@@ -425,6 +527,28 @@ class RoomSync:
         yield from (guard.until for guard in self._guards.values())
         yield from self._minimum_until.values()
         yield from (self._resume_at.get(name) for name in self._repairs)
+        for replies in self._expected.values():
+            for queue in replies.values():
+                if queue[-1].override_from is not None:
+                    yield queue[-1].deadline
+
+    def awaiting_override(self, member: str) -> bool:
+        """Defer schedule corrections while a newer manual mirror is in flight."""
+        schedule = self._members[member]
+        if not schedule.active:
+            return False
+        for value, queue in self._outstanding(member, "temperature").items():
+            reply = queue[-1]
+            origin = reply.override_from
+            if (
+                origin in self._members
+                and not reply.before_away
+                and self._trusted(origin)
+                and not self.isolated(origin)
+                and schedule.shares_override(self._members[origin], value)
+            ):
+                return True
+        return False
 
     def waiting(self, source: str) -> bool:
         return self._away[source].deadline is not None or source in self._minimum_until
@@ -440,7 +564,7 @@ class RoomSync:
             new.state != "heat"
             or _value(new, "preset_mode") == "away"
             or value is None
-            or value != new.attributes.get("min_temp")
+            or not same_target(value, new.attributes.get("min_temp"))
         ):
             self._minimum_until.pop(source, None)
             return
@@ -451,20 +575,38 @@ class RoomSync:
         )
         if (
             isinstance(previous, (int, float))
-            and previous > value
+            and convert_target(previous, UnitOfTemperature.CELSIUS)
+            > convert_target(value, UnitOfTemperature.CELSIUS)
             and (not _available(old) or _value(old, "preset_mode") != "away")
-            and value not in self._outstanding(source, "temperature")
+            and _reply_key(self._outstanding(source, "temperature"), value) is None
             and "away" not in self._outstanding(source, "preset_mode")
             and not self._members[source].expects(value)
         ):
             self._minimum_until.setdefault(source, dt_util.utcnow() + MINIMUM_GAP)
 
     def observe(
-        self, source: str, old: State | None, new: State | None, *, ventilating: bool
+        self,
+        source: str,
+        old: State | None,
+        new: State | None,
+        *,
+        ventilating: bool,
+        opening_delay: bool,
     ) -> set[str]:
         """Resolve ambiguous Away temperatures before either schedule or sync sees an edit."""
         schedule = self._members[source]
         transition = self._away[source]
+        if source in self._rounded_steps and (
+            not _available(new)
+            or not _available(old)
+            or old.state != new.state
+            or _value(old, "preset_mode") != _value(new, "preset_mode")
+            or (
+                _value(old, "temperature") != _value(new, "temperature")
+                and _value(new, "temperature") != round(self._rounded_steps[source])
+            )
+        ):
+            self._rounded_steps.pop(source)
         # Only a previously live thermostat can have a stale state to replay.
         # Unknown startup states must not suppress the first real dial edit.
         if _available(old) and not _available(new):
@@ -483,12 +625,26 @@ class RoomSync:
             # A delayed pre-Away reply may still arrive after the return.
             # It must not block a restore or mask a reset to the minimum.
             targets = self._outstanding(source, "temperature")
-            targets.pop(new.attributes.get("min_temp"), None)
+            if (
+                minimum_key := _reply_key(targets, new.attributes.get("min_temp"))
+            ) is not None:
+                targets.pop(minimum_key)
             for queue in targets.values():
                 for reply in queue:
                     reply.before_away = True
             self._pending[source].pop("temperature", None)
+        # Consume evidence once for both the schedule and the peer filter.
+        # Neither an attribute-only update nor a different target consumes it.
+        explicit = (
+            source in self._user_targets
+            and _available(old)
+            and _available(new)
+            and (reported := _value(new, "temperature")) is not None
+            and not same_target(reported, _value(old, "temperature"))
+            and self._confirmed_edit(source, new, reported)
+        )
         if self._paused():
+            local_edit = False
             # A brief opening may end before any ventilation command. Only
             # an actual intervention owns temporary Off and Away reports.
             if ventilating:
@@ -497,14 +653,31 @@ class RoomSync:
             else:
                 self._paused_minimum(source, old, new)
                 if _available(old) and _available(new):
+                    expected = (
+                        _reply_key(
+                            self._outstanding(source, "temperature"),
+                            _value(new, "temperature"),
+                        )
+                        is not None
+                    )
                     # A fresh manual target above the minimum supersedes a
                     # pending reset. Repeated reports and attribute updates
                     # must not turn a cached frost value into a user choice.
                     if (
                         (manual := _setpoint(new)) is not None
-                        and manual != new.attributes["min_temp"]
-                        and manual != _value(old, "temperature")
+                        and not same_target(manual, new.attributes["min_temp"])
+                        and not same_target(manual, _value(old, "temperature"))
                     ):
+                        # Keep a local edit during the opening delay. The room
+                        # must still suppress mirroring and delayed peer replies.
+                        resume = self._resume_at.get(source)
+                        local_edit = (
+                            opening_delay
+                            and not expected
+                            and source not in self._repairs
+                            and not self.waiting(source)
+                            and (resume is None or dt_util.utcnow() >= resume)
+                        )
                         self._repairs.pop(source, None)
                         self._last_manual[source] = manual
                     # A manual edit or a self-recovery during the opening
@@ -513,14 +686,18 @@ class RoomSync:
                         self.hass,
                         old,
                         new,
-                        expected=_value(new, "temperature")
-                        in self._outstanding(source, "temperature"),
+                        expected=expected,
                     )
                 else:
                     transition.reset()
                 self._acknowledge_paused(source, old, new)
                 self.pause_for_contact()
-            schedule.observe(old, new, paused=True)
+            schedule.observe(
+                old,
+                new,
+                paused=not local_edit or self.waiting(source),
+                explicit=local_edit and explicit,
+            )
             return set()
         if not _available(old) or not _available(new):
             if source not in self._resume_at and _available(new):
@@ -554,7 +731,7 @@ class RoomSync:
         minimum = self._minimum_until.get(source)
         if minimum and (
             dt_util.utcnow() >= minimum
-            or value != new.attributes.get("min_temp")
+            or not same_target(value, new.attributes.get("min_temp"))
             or _value(new, "preset_mode") == "away"
         ):
             self._minimum_until.pop(source)
@@ -568,25 +745,29 @@ class RoomSync:
             and _value(old, "preset_mode") != "away"
             and _value(new, "preset_mode") != "away"
             and value is not None
-            and value == new.attributes.get("min_temp")
+            and same_target(value, new.attributes.get("min_temp"))
             and (
                 minimum is not None
                 or transition.dial_from is not None
-                or _value(old, "temperature") != value
+                or not same_target(_value(old, "temperature"), value)
             )
             and "off" not in self._outstanding(source, "hvac_mode")
-            and value not in self._outstanding(source, "temperature")
+            and _reply_key(self._outstanding(source, "temperature"), value) is None
             and not schedule.expects(value)
         ):
             self._guards[source].hold()
             return set()
-        replies = self._outstanding(source, "temperature").get(value)
+        outstanding = self._outstanding(source, "temperature")
+        match = _reply_key(outstanding, value)
+        replies = outstanding[match] if match is not None else None
         stale = bool(
-            replies and replies[0].before_away and value != _value(old, "temperature")
+            replies
+            and replies[0].before_away
+            and not same_target(value, _value(old, "temperature"))
         )
         recovered = (
             before is not None
-            and value == before
+            and same_target(value, before)
             and _value(old, "preset_mode") != "away"
         )
         transition.observe(
@@ -600,18 +781,40 @@ class RoomSync:
         if (
             transition.dial_from
             and transition.deadline
-            and value == new.attributes.get("min_temp")
+            and same_target(value, new.attributes.get("min_temp"))
         ):
             self._minimum_until[source] = transition.deadline
         waiting = self.waiting(source) or recovered or stale
-        generated = schedule.observe(old, new, paused=waiting)
+        # A confirmed user choice may equal both valves' pending slot. Preserve
+        # it on the peer only on its own matching reply. Still consume the
+        # mirror ACK below so the choice never bounces back to its origin.
+        shared = bool(
+            replies
+            and not waiting
+            and (origin := replies[0].override_from) is not None
+            and origin in self._members
+            and self._trusted(origin)
+            and not self.isolated(origin)
+            and (target := manual_target(new)) is not None
+            and schedule.expects(target)
+            and schedule.shares_override(self._members[origin], target)
+        )
+        generated = schedule.observe(
+            old,
+            new,
+            paused=waiting,
+            explicit=explicit or shared,
+            mirrored=bool(replies),
+        )
         if (
             not stale
             and not self.waiting(source)
             and (manual := _setpoint(new)) is not None
         ):
             self._last_manual[source] = manual
-        return self._mirror(source, old, new, waiting or generated, before)
+        return self._mirror(
+            source, old, new, waiting or generated, before, explicit=explicit
+        )
 
     def release_dials(self, now: datetime) -> None:
         """No Away report followed. Process only the held temperature, once."""
@@ -653,6 +856,7 @@ class RoomSync:
         before: float | None,
         *,
         dial_only: bool = False,
+        explicit: bool = False,
     ) -> set[str]:
         away = new.attributes.get("preset_mode") == "away"
 
@@ -665,10 +869,10 @@ class RoomSync:
                 continue
             value = _value(new, key)
             previous = _value(old, key)
-            if value is None or value == previous:
+            if value is None or _unchanged(key, value, previous):
                 continue
             outstanding = self._outstanding(source, key)
-            if _consume(outstanding, value):
+            if not (key == "temperature" and explicit) and _consume(outstanding, value):
                 if key != "temperature":
                     mode_ack = True
                 continue
@@ -679,7 +883,9 @@ class RoomSync:
                 # Leaving Away may restore the old target in a separate report
                 # before the new command arrives. Only filter that first value
                 # while a different setpoint is still awaiting confirmation.
-                if skip_temperature or (_active(outstanding) and value == before):
+                if skip_temperature or (
+                    _active(outstanding) and same_target(value, before)
+                ):
                     continue
             if previous is None or (new.state == "off" and key != "hvac_mode"):
                 continue
@@ -689,14 +895,21 @@ class RoomSync:
         # A mode confirmation can include a temporary setpoint from the E1.
         if mode_ack:
             changes.pop("temperature", None)
-            if self._away[source].dial_from and _value(new, "temperature") != _value(
-                old, "temperature"
+            if self._away[source].dial_from and not same_target(
+                _value(new, "temperature"), _value(old, "temperature")
             ):
                 # A Heat reply with a sudden 5 °C is not a dial edit.
                 # Keep the independent deadline for a delayed reset Off.
                 self._away[source].reset()
         if not changes:
             return set()
+        if "temperature" in changes:
+            # This valve has made a newer choice of its own. Still filter
+            # old mirror echoes, but never let them replace that choice
+            # while the original sender is waiting to catch up.
+            for queue in self._outstanding(source, "temperature").values():
+                for reply in queue:
+                    reply.override_from = None
         for key in changes:
             self._pending[source].pop(key, None)
         peers = set()
@@ -736,11 +949,14 @@ class RoomSync:
             value = _setpoint(state)
             if state is None or value is None:
                 continue
-            if value == state.attributes["min_temp"] or (
-                candidate and value != candidate[1]
+            # Compare the native step for every peer. A rounded 72 °F must
+            # never bridge two conflicting readings of 22 and 22.5 °C.
+            native = convert_target(value, UnitOfTemperature.CELSIUS)
+            if same_target(value, state.attributes["min_temp"]) or (
+                candidate and native != candidate[1]
             ):
                 return None
-            candidate = (peer, value)
+            candidate = (peer, native)
         return candidate
 
     def _repair(self, target: str, now: datetime) -> float | None:
@@ -752,12 +968,14 @@ class RoomSync:
             return None
         baseline = self._repairs.pop(target)
         current = _setpoint(state)
-        if current is not None and current != state.attributes["min_temp"]:
+        if current is not None and not same_target(
+            current, state.attributes["min_temp"]
+        ):
             self._last_manual[target] = current
         if (
             current is None
-            or current != state.attributes["min_temp"]
-            or current == baseline
+            or not same_target(current, state.attributes["min_temp"])
+            or same_target(current, baseline)
             or self.waiting(target)
             or self._pending[target]
             or native_state(self.hass, target) is not False
@@ -793,7 +1011,7 @@ class RoomSync:
             or not _available(state)
             or state.state != "heat"
             or _value(state, "preset_mode") not in ("manual", "auto")
-            or _value(state, "temperature") == target
+            or same_target(_value(state, "temperature"), target)
             or native_state(self.hass, source) is True
         ):
             transition.reset()
@@ -838,16 +1056,38 @@ class RoomSync:
                 pending.clear()
                 return
             outstanding = self._outstanding(target, key)
-            if _value(state, key) == value and not _active(outstanding):
-                continue
-            if key == "temperature" and not (
-                state.attributes.get("min_temp", -float("inf"))
-                <= value
-                <= state.attributes.get("max_temp", float("inf"))
+            current = _value(state, key)
+            if (
+                key == "temperature"
+                and origin != target
+                and type(current) is int
+                and (step := self._rounded_steps.get(target)) is not None
+                and current == round(step)
             ):
+                # A confirmed 21.5 can display as 22. Still forward a new
+                # precise 22 from the other dial, even after the ACK expired.
+                current = step
+            if _unchanged(key, current, value) and not _active(outstanding):
                 continue
-
+            command = value
             if key == "temperature":
+                # E1 reports may be older than a live unit change. Resolve the
+                # service argument only now, under this valve's lock.
+                command = restored_target(
+                    value, self.hass.config.units.temperature_unit
+                )
+                if not within_limits(state.attributes, command):
+                    continue
+                value = convert_target(command, UnitOfTemperature.CELSIUS)
+                displayed = _value(state, key)
+                if (
+                    type(displayed) is int
+                    and target_unit(displayed) == UnitOfTemperature.CELSIUS
+                    and value % 1
+                ):
+                    self._rounded_steps[target] = value
+                else:
+                    self._rounded_steps.pop(target, None)
                 self._away[target].early_target = (
                     value if _value(state, "preset_mode") == "away" else None
                 )
@@ -855,16 +1095,24 @@ class RoomSync:
             # same value. An E1 may answer during the service call itself.
             queue = outstanding.setdefault(value, deque())
             reply = _Reply(dt_util.utcnow() + _ACK_TIMEOUT)
+            if (
+                key == "temperature"
+                and origin != target
+                and self._members[target].shares_override(self._members[origin], value)
+            ):
+                reply.override_from = origin
             queue.append(reply)
             try:
                 await self.hass.services.async_call(
                     "climate",
                     service,
-                    {key: value},
+                    {key: command},
                     target={"entity_id": target},
                     blocking=True,
                 )
             except (HomeAssistantError, TimeoutError) as err:
+                if key == "temperature":
+                    self._rounded_steps.pop(target, None)
                 # Roll back only this attempt, preserving older replies.
                 if queue and queue[-1] is reply:
                     queue.pop()

@@ -1389,6 +1389,7 @@ const ROOM_STYLES = /* css */ `
   .room-item output{white-space:nowrap;font-size:13px}
   .room-item .ordinal{background:var(--soft);color:var(--ha);border-radius:50%;width:24px;flex:none;text-align:center;font-size:12px;line-height:24px}
   .room-item .drag{touch-action:none;cursor:grab;color:var(--hint);padding:8px 0}
+  .room-form:disabled .drag{touch-action:auto;cursor:default;opacity:.5}
   .room-item.target{outline:2px solid var(--ha)}
   .room-editor .jump{display:none}
   .room-editor .forward{background:var(--soft);border-radius:24px;padding:0 16px}
@@ -1464,6 +1465,12 @@ function node(tag, cls = "", text) {
   item.className = cls;
   if (text !== undefined) item.textContent = text;
   return item;
+}
+
+// Check the full selection even when only one thermostat has a warning.
+function memberLabel({ name, entity_id }, members) {
+  const duplicate = name && members.some((m) => m.entity_id !== entity_id && (m.name || m.entity_id) === name);
+  return duplicate ? name + " · " + entity_id : name || entity_id;
 }
 
 function roomReading(state) {
@@ -1668,6 +1675,7 @@ class RoomSettings {
     if (p.busy === "loading") status.textContent = t.loading;
     if (!ready) return;
     this.form.disabled = !!p.busy;
+    if (p.busy) this.cancelDrag?.();
     const save = this.el("save");
     save.disabled ||= this.invalid !== -1;
     if (this.invalid === 0 || this.invalid === 1) {
@@ -1698,6 +1706,7 @@ class RoomSettings {
   }
   render() {
     if (!this.settings || !this.p.data) return;
+    this.cancelDrag?.();
     this.jump.hidden = this.wizard;
     this.jump.textContent = this.t.sections + "  ▾";
     this.heading.textContent = this.t.titles[this.step] + " · " + (this.step + 1) + "/5";
@@ -1781,26 +1790,38 @@ class RoomSettings {
     const handle = node("span", "drag");
     handle.title = t.drag;
     handle.innerHTML = icon("M4 6h16M4 12h16M4 18h16");
+    // A disabled fieldset stops inputs, but not pointer events on this span.
     handle.onpointerdown = (e) => {
-      if (!e.isPrimary || e.button !== 0) return;
-      handle.setPointerCapture(e.pointerId);
+      if (this.p.busy || this.cancelDrag || !e.isPrimary || e.button !== 0) return;
+      const { pointerId } = e;
+      handle.setPointerCapture(pointerId);
       const items = Array.from(rows.children);
       let target = i;
       handle.onpointermove = (event) => {
+        if (event.pointerId !== pointerId) return;
         items[target].classList.remove("target");
         target = items.findIndex((el) => event.clientY < el.getBoundingClientRect().bottom);
         if (target < 0) target = items.length - 1;
         items[target].classList.add("target");
       };
-      handle.onlostpointercapture = () => items[target].classList.remove("target");
-      handle.onpointerup = () => {
-        if (target !== i) move(target);
+      this.cancelDrag = () => {
+        this.cancelDrag = null;
+        handle.onpointermove = handle.onpointerup = handle.onpointercancel = handle.onlostpointercapture = null;
+        items[target].classList.remove("target");
+        if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId);
+      };
+      handle.onpointerup = handle.onpointercancel = handle.onlostpointercapture = (event) => {
+        if (event.pointerId !== pointerId) return;
+        this.cancelDrag();
+        if (event.type === "pointerup" && !this.p.busy && target !== i) move(target);
       };
     };
     row.prepend(handle);
     const controls = node("div", "actions");
     const up = iconButton(t.up + " · " + label, "M6 15l6-6 6 6", () => move(i - 1));
     const down = iconButton(t.down + " · " + label, "M6 9l6 6 6-6", () => move(i + 1));
+    up.dataset.move = "up";
+    down.dataset.move = "down";
     up.disabled = i === 0;
     down.disabled = i === this.settings.temperature_sensors.length - 1;
     controls.append(up, down);
@@ -1843,7 +1864,11 @@ class RoomSettings {
           (target) => {
             ids.splice(i, 1);
             ids.splice(target, 0, id);
-            this.edit(".room-item:nth-child(" + (target + 1) + ") .actions button:not(:disabled)");
+            // Repeat Enter on the same sensor and direction until it reaches an edge.
+            const direction = target < i ? "up" : "down";
+            const edge = target === 0 || target === ids.length - 1;
+            const button = edge ? "button:not(:disabled)" : `[data-move="${direction}"]`;
+            this.edit(`.room-item:nth-child(${target + 1}) .actions ${button}`);
           },
           name,
         );
@@ -1969,12 +1994,7 @@ class RoomSettings {
     if (devices.length > 1)
       this.tabs(
         "device",
-        devices.map((m, i) => [
-          i,
-          m.name && devices.some((peer) => peer !== m && peer.name === m.name)
-            ? m.name + " · " + m.entity_id
-            : m.name || m.entity_id,
-        ]),
+        devices.map((m, i) => [i, memberLabel(m, devices)]),
         this.unit,
         (v) => (this.unit = v),
       );
@@ -2335,7 +2355,7 @@ class ScheduleEditor extends HTMLElement {
     }
   }
 
-  async save(close = false, confirm) {
+  async save(close = false) {
     if (this.busy || this.el("save").disabled) return;
     const id = ++this.request;
     this.busy = "saving";
@@ -2343,14 +2363,34 @@ class ScheduleEditor extends HTMLElement {
     this.feedback = this.error = null;
     this.status();
     try {
-      const data = await this._hass.callWS({
+      const message = {
         type: this.room ? "aqara_e1/room/save" : "aqara_e1/schedule/save",
         ...(this.room ? { settings: structuredClone(this.room.settings) } : {}),
-        ...(confirm ? { confirm } : {}),
         entry_id: this.entry,
         version: this.data.version,
         schedule: structuredClone(this.draft),
-      });
+      };
+      // Existing bindings are part of the room revision. Echo only the
+      // additional devices selected from this draft's original picker.
+      if (this.room && this.data.candidate_versions) {
+        const { thermostats, temperature_sensors, windows } = message.settings;
+        const versions = this.data.candidate_versions;
+        message.candidate_versions = Object.fromEntries(
+          [...thermostats, ...temperature_sensors, ...windows]
+            .filter((name) => Object.hasOwn(versions, name))
+            .map((name) => [name, versions[name]]),
+        );
+      }
+      let data;
+      try {
+        data = await this._hass.callWS(message);
+      } catch (e) {
+        if (id !== this.request) return;
+        if (!this.room || e?.code !== "confirm_removal" || !Array.isArray(e.entities)) throw e;
+        if (!window.confirm(this.roomText.confirm_removal + "\n\n" + e.entities.join("\n"))) return;
+        // Keep the form locked and confirm the exact revision and draft already submitted.
+        data = await this._hass.callWS({ ...message, confirm: e.entities });
+      }
       if (id !== this.request) return;
       this.data = data;
       this.updateSwitches(true);
@@ -2361,14 +2401,6 @@ class ScheduleEditor extends HTMLElement {
       if (close) this.exit();
     } catch (e) {
       if (id !== this.request) return;
-      if (this.room && e?.code === "confirm_removal" && !confirm && Array.isArray(e.entities)) {
-        if (window.confirm(this.roomText.confirm_removal + "\n\n" + e.entities.join("\n"))) {
-          this.busy = null;
-          this.status();
-          return this.save(close, e.entities);
-        }
-        return;
-      }
       if (this.room && e?.code === "reload_failed" && typeof e.entry_id === "string") {
         this.room.useEntry(e.entry_id);
         this.data = this.draft = null;
@@ -2440,14 +2472,13 @@ class ScheduleEditor extends HTMLElement {
     const missing = enabled && !filled(this.draft.week);
     const members = this.data ? (this.room ? this.room.devices : this.data.members) : [];
     const offline = members.filter((m) => this.switchStates.get(m.entity_id)?.offline);
-    const fresh =
-      this.room &&
-      enabled &&
-      members.some((m) => !this.data.settings.thermostats.includes(m.entity_id) && m.native !== false);
+    const fresh = this.room && enabled
+      ? members.filter((m) => !this.data.settings.thermostats.includes(m.entity_id) && m.native !== false)
+      : [];
     const unavailable =
       this.data &&
       (this.room
-        ? enabled && (offline.length > 0 || !this.data.mqtt_connected || members.some((m) => m.native === null) || fresh)
+        ? enabled && (offline.length > 0 || !this.data.mqtt_connected || members.some((m) => m.native === null) || fresh.length > 0)
         : offline.length > 0 || !this.data.can_enable);
     const native = members.filter((m) => m.native === true);
     const conflict = ["conflict", "not_found", "unauthorized"].includes(this.error);
@@ -2470,13 +2501,13 @@ class ScheduleEditor extends HTMLElement {
       if (this.data.mqtt_connected === false) {
         notes.push(t.offline);
       } else if (offline.length) {
-        for (const m of offline) notes.push((m.name || m.entity_id) + " · " + t.noClimate);
-      } else if (fresh) {
-        notes.push(this.roomText.native_schedule);
+        for (const m of offline) notes.push(memberLabel(m, members) + " · " + t.noClimate);
+      } else if (fresh.length) {
+        notes.push(fresh.map((m) => memberLabel(m, members)).join(", ") + " · " + this.roomText.native_schedule);
       } else {
         for (const m of members) {
           if (m.native !== null) continue;
-          const label = m.name || m.entity_id;
+          const label = memberLabel(m, members);
           const id = m.native_entity_id;
           notes.push(id ? label + " (" + id + ") · " + t.noState : label + " · " + t.noSwitch);
         }
@@ -2485,7 +2516,7 @@ class ScheduleEditor extends HTMLElement {
     }
     if (missing) notes.push(t.missing);
     if (enabled && native.length && !unavailable && !this.outcomes) {
-      notes.push(native.map((m) => m.name || m.entity_id).join(", ") + " · " + t.native);
+      notes.push(native.map((m) => memberLabel(m, members)).join(", ") + " · " + t.native);
     }
     notice.hidden = !notes.length;
     notice.textContent = notes.join(" ");
@@ -2549,7 +2580,7 @@ class ScheduleEditor extends HTMLElement {
     host.replaceChildren();
     const members = this.room ? this.room.devices : this.data.members;
     members.forEach((m, i) => {
-      const label = (m.name || m.entity_id) + " · " + this.temperature(m.manual);
+      const label = memberLabel(m, members) + " · " + this.temperature(m.manual);
       if (members.length === 1) {
         const name = document.createElement("strong");
         name.textContent = label;
