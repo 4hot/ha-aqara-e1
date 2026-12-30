@@ -2,6 +2,12 @@
 
 # Aqara E1 for Home Assistant
 
+<!-- ha-marketplace:exclude-start -->
+
+[![HACS Default](https://img.shields.io/badge/HACS-Default-41BDF5.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=4hot&repository=ha-aqara-e1&category=integration) · [Installation](#installation) · [Установка](#установка)
+
+<!-- ha-marketplace:exclude-end -->
+
 [English](#english) · [Русский](#русский) · [Release notes / Что нового в v0.5.14](releases/v0.5.14.md) · [MIT](LICENSE)
 
 [v0.5.14 · Stable / Стабильная версия](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.14) · [t1, t2, t3 · Physical tests / Испытания v0.5.12](docs/physical-tests.md) · [Beta](RELEASING.md#beta)
@@ -35,21 +41,32 @@ Requires Home Assistant Core **2026.10.4 or newer**. [Physical E1 observations a
 
 Pair the E1s with Zigbee2MQTT and enable MQTT discovery. Each thermostat needs its **Climate**, **Sensor** and **External temperature input** entities. The dashboard card is bundled with the integration.
 
-**Home Assistant 2026.11 and later · [Marketplace](https://www.home-assistant.io/integrations/marketplace/#custom-repositories)**
+<!-- ha-marketplace:exclude-start -->
 
-1. As an administrator, open **Settings → Marketplace** and search for **Aqara E1** by **4hot**.
-2. If the project is missing, choose **Add from link**. Connect GitHub if prompted. Enter `https://github.com/4hot/ha-aqara-e1` under **GitHub link** and select **Add**. Choose **Integration** if asked for the type.
-3. Open **Aqara E1**, select **Install** and confirm the version. Restart Home Assistant if prompted.
+**Aqara E1 is in the default HACS catalog.** Search for it by name. You don't need to add a custom repository.
 
-**Home Assistant 2026.10.4+ in the 2026.10 series · HACS**
+**Home Assistant 2026.11 and later · [Marketplace](https://www.home-assistant.io/integrations/marketplace/#finding-something-to-install)**
 
-1. Search for **Aqara E1** by **4hot** in **HACS**.
-2. If the project is missing, open **⋮ → Custom repositories**. Enter `https://github.com/4hot/ha-aqara-e1`, choose **Integration** and select **Add**.
-3. Open **Aqara E1**, select **Download**, confirm the version and restart Home Assistant.
+1. As an administrator, open **Settings → Marketplace** and search for `Aqara E1`.
+2. Select **Aqara E1** by **4hot** and choose **Install**.
+3. Review the version and select **Install** again. Restart Home Assistant if prompted.
 
-**Manual installation.** Extract [`aqara-e1-0.5.14.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.14/aqara-e1-0.5.14.zip) into `/config/`. Check for `/config/custom_components/aqara_e1/manifest.json` and restart Home Assistant.
+**Home Assistant 2026.10.x (from 2026.10.4) · HACS**
 
-**Set up a room.** Disable older automations that send the same commands. Open **Settings → Devices & services → Add integration → Aqara E1**. Select the thermostats, temperature sensors and optional window sensors for one room. Add **Aqara E1 Thermostat** to your dashboard. The card registers automatically. The interface supports English, Russian and Ukrainian.
+1. Open **HACS** and search for `Aqara E1`.
+2. Select **Aqara E1** by **4hot**, choose **Download** and confirm the version.
+3. Restart Home Assistant.
+
+<details>
+<summary>Manual installation from ZIP</summary>
+
+Extract [`aqara-e1-0.5.14.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.14/aqara-e1-0.5.14.zip) into `/config/`. Check for `/config/custom_components/aqara_e1/manifest.json` and restart Home Assistant.
+
+</details>
+
+<!-- ha-marketplace:exclude-end -->
+
+**Set up a room.** Disable older automations that send the same commands. If the setup wizard doesn’t open automatically, go to **Settings → Devices & services → Add integration → Aqara E1**. Select the thermostats, temperature sensors and optional window sensors for one room. Add **Aqara E1 Thermostat** to your dashboard. The card registers automatically. The interface supports English, Russian and Ukrainian.
 
 **Weekly schedule.** Leave the E1's built-in **Schedule** switch available and **off**. Select **Heat** and **Manual**. In the example below, Wednesday has two intervals, 10:00–14:00 at 21 °C and 18:00–20:00 at 23 °C. Turning a dial overrides the current interval.
 
@@ -95,21 +112,32 @@ Opening a window needs no confirmation. The red window and purple calendar show 
 
 Подключите E1 к Zigbee2MQTT и включите обнаружение MQTT в Home Assistant. На каждой E1 нужны сущности **Climate**, **Sensor** и **External temperature input**. Карточка термостата входит в комплект.
 
-**Home Assistant 2026.11 и новее · [Marketplace](https://www.home-assistant.io/integrations/marketplace/#custom-repositories)**
+<!-- ha-marketplace:exclude-start -->
 
-1. Войдите как администратор, откройте **Настройки → Marketplace** и найдите **Aqara E1** от **4hot**.
-2. Если проект не найден, выберите **Добавить по ссылке** (Add from link). При необходимости подключите GitHub. В поле **GitHub link** вставьте `https://github.com/4hot/ha-aqara-e1` и нажмите **Добавить**. Если потребуется указать тип, выберите **Интеграция** (Integration).
-3. Откройте **Aqara E1**, нажмите **Установить** и подтвердите версию. Если появится запрос, перезапустите Home Assistant.
+**Aqara E1 входит в стандартный каталог HACS.** Найдите интеграцию по названию. Добавлять пользовательский репозиторий не нужно.
 
-**Home Assistant 2026.10 начиная с 2026.10.4 · HACS**
+**Home Assistant 2026.11 и новее · [Marketplace](https://www.home-assistant.io/integrations/marketplace/#finding-something-to-install)**
 
-1. В **HACS** найдите **Aqara E1** от **4hot**.
-2. Если проект не найден, откройте **⋮ → Пользовательские репозитории** (Custom repositories). Вставьте `https://github.com/4hot/ha-aqara-e1`, выберите **Интеграция** и нажмите **Добавить**.
-3. Откройте **Aqara E1**, нажмите **Скачать**, подтвердите версию и перезапустите Home Assistant.
+1. Войдите как администратор, откройте **Настройки → Marketplace** и введите в поиске `Aqara E1`.
+2. Выберите **Aqara E1** от **4hot** и нажмите **Установить**.
+3. Проверьте версию и снова нажмите **Установить**. Если появится запрос, перезапустите Home Assistant.
 
-**Ручная установка.** Распакуйте [`aqara-e1-0.5.14.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.14/aqara-e1-0.5.14.zip) в `/config/`. Проверьте путь `/config/custom_components/aqara_e1/manifest.json` и перезапустите Home Assistant.
+**Home Assistant 2026.10.x (начиная с 2026.10.4) · HACS**
 
-**Настройка комнаты.** Отключите старые автоматизации, которые отправляют те же команды. Откройте **Настройки → Устройства и службы → Добавить интеграцию → Aqara E1**. Выберите термостаты, датчики температуры и при необходимости датчики окон одной комнаты. Добавьте на панель карточку **Aqara E1 Thermostat**. Она регистрируется автоматически. Интерфейс поддерживает русский, украинский и английский языки.
+1. Откройте **HACS** и введите в поиске `Aqara E1`.
+2. Выберите **Aqara E1** от **4hot**, нажмите **Скачать** и подтвердите версию.
+3. Перезапустите Home Assistant.
+
+<details>
+<summary>Ручная установка из ZIP</summary>
+
+Распакуйте [`aqara-e1-0.5.14.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.14/aqara-e1-0.5.14.zip) в `/config/`. Проверьте путь `/config/custom_components/aqara_e1/manifest.json` и перезапустите Home Assistant.
+
+</details>
+
+<!-- ha-marketplace:exclude-end -->
+
+**Настройка комнаты.** Отключите старые автоматизации, которые отправляют те же команды. Если мастер настройки не открылся автоматически, выберите **Настройки → Устройства и службы → Добавить интеграцию → Aqara E1**. Выберите термостаты, датчики температуры и при необходимости датчики окон одной комнаты. Добавьте на панель карточку **Aqara E1 Thermostat**. Она регистрируется автоматически. Интерфейс поддерживает русский, украинский и английский языки.
 
 **Недельный график.** Оставьте сущность встроенного переключателя **Schedule** доступной, а сам переключатель — **выключенным**. Включите обогрев и выберите «Вручную». В примере на среду с 10:00 до 14:00 задано 21 °C, с 18:00 до 20:00 — 23 °C. Поворот ручки меняет температуру до следующего интервала.
 
