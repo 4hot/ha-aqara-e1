@@ -1079,6 +1079,8 @@ const ROOM_TEXT = {
     inactive: "Off",
     enabled: "Restore settings",
     restoreHint: "After a restart or battery change.",
+    calibration_alerts: "Flag calibration problems",
+    calibrationAlertsHint: "Show a red wrench and notify according to each thermostat’s settings. Missing readings use the recovery delay.",
     disabledHint: "Valve faults and calibration status are still monitored.",
     child_lock: "Child lock",
     window_detection: "Window detection",
@@ -1191,6 +1193,8 @@ const ROOM_TEXT = {
     inactive: "Выкл.",
     enabled: "Восстанавливать настройки",
     restoreHint: "После перезапуска или замены батареек.",
+    calibration_alerts: "Считать отсутствие калибровки проблемой",
+    calibrationAlertsHint: "Красный ключ и уведомления по правилам каждой головки. Если нет данных, подождём заданное время восстановления.",
     disabledHint: "Интеграция продолжит отслеживать ошибки клапана и состояние калибровки.",
     child_lock: "Защита от детей",
     window_detection: "Обнаружение окна",
@@ -1303,6 +1307,8 @@ const ROOM_TEXT = {
     inactive: "Вимк.",
     enabled: "Відновлювати налаштування",
     restoreHint: "Після перезапуску або заміни батарейок.",
+    calibration_alerts: "Вважати відсутність калібрування проблемою",
+    calibrationAlertsHint: "Червоний ключ і сповіщення за правилами кожної термоголовки. Якщо немає даних, зачекаємо час відновлення.",
     disabledHint: "Інтеграція й далі відстежуватиме помилки клапана та стан калібрування.",
     child_lock: "Захист від дітей",
     window_detection: "Виявлення вікна",
@@ -1988,6 +1994,7 @@ class RoomSettings {
     const { settings: s, t, p } = this;
     const policy = s.protection;
     this.toggle(policy, "enabled", t.restoreHint);
+    this.toggle(policy, "calibration_alerts", t.calibrationAlertsHint);
     if (!policy.enabled) return this.note(t.disabledHint);
     const devices = this.devices;
     if (!devices.length) return this.note(t.need[0], true);

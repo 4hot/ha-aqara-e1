@@ -96,6 +96,8 @@ async def test_new_and_existing(hass, mqtt_mock, hass_ws_client):
     original = entry.runtime_data
     result["settings"]["fallback_delay"] = 12
     result["settings"]["protection"]["delay"] = 60
+    assert result["settings"]["protection"]["calibration_alerts"] is True
+    result["settings"]["protection"]["calibration_alerts"] = False
     result["settings"]["close_delay"] = 47
     updated = await _save(ws, result)
     assert updated["success"], updated
@@ -103,6 +105,7 @@ async def test_new_and_existing(hass, mqtt_mock, hass_ws_client):
     assert updated["result"] == await _get(ws, entry.entry_id)
     assert entry.options["fallback_delay"] == 12
     assert entry.options["protection"]["delay"] == 60
+    assert entry.options["protection"]["calibration_alerts"] is False
     assert entry.options["close_delay"] == 47
     assert (await _save(ws, result))["error"]["code"] == "conflict"
     assert await hass.config_entries.async_unload(entry.entry_id)
@@ -147,6 +150,7 @@ async def test_invalid_tabs_never_commit(hass, mqtt_mock, hass_ws_client):
         ("thermostats", ["climate.radiator"] * 2, "duplicate"),
         ("protection", {"members": {"wrong": {}}}, "invalid_protection"),
         ("protection", {"delay": 0}, "invalid_protection"),
+        ("protection", {"calibration_alerts": "yes"}, "invalid_protection"),
         ("input_bindings", {}, "invalid_settings"),
     ]
     for field, value, code in cases:

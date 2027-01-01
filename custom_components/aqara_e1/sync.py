@@ -122,6 +122,11 @@ def _value(state: State, key: str) -> Value | None:
     return reported_target(state.attributes)
 
 
+def _ready(state: State | None) -> TypeGuard[State]:
+    """MQTT discovery can leave a live climate with the placeholder preset 'none'."""
+    return _available(state) and _value(state, "preset_mode") is not None
+
+
 def _setpoint(state: State | None) -> float | None:
     """A trustworthy manual setpoint, including a powered-off E1."""
     if not _available(state) or _value(state, "preset_mode") != "manual":
@@ -652,7 +657,7 @@ class RoomSync:
                 self.reset()
             else:
                 self._paused_minimum(source, old, new)
-                if _available(old) and _available(new):
+                if _ready(old) and _ready(new):
                     expected = (
                         _reply_key(
                             self._outstanding(source, "temperature"),
@@ -699,10 +704,14 @@ class RoomSync:
                 explicit=local_edit and explicit,
             )
             return set()
-        if not _available(old) or not _available(new):
-            if source not in self._resume_at and _available(new):
+        if not _ready(old) or not _ready(new):
+            # Partial reports and the first complete sample are not edits.
+            # Keep matching real replies, but never use a placeholder's target
+            # as an Away baseline or replay a change queued before discovery.
+            if source not in self._resume_at and not _available(old) and _ready(new):
                 self._last_manual[source] = _setpoint(new)
-            elif source in self._resume_at:
+            elif source not in self._repairs:
+                # An actual reset already has its own recovery deadline.
                 self._paused_minimum(source, old, new)
             self._acknowledge_paused(source, old, new)
             # Discard unsent edits, but keep the original minimum deadline
@@ -837,7 +846,7 @@ class RoomSync:
             local = transition.local_dial
             transition.reset()
             new = self.hass.states.get(source)
-            if not self._trusted(source) or not _available(new):
+            if not self._trusted(source) or not _ready(new):
                 continue
             # A settled local dial edit can establish a legitimate minimum
             # before a later alarm. It must never be mirrored after a pause.
@@ -918,7 +927,7 @@ class RoomSync:
                 target != source
                 and self._trusted(target)
                 and not self.isolated(target)
-                and _available(self.hass.states.get(target))
+                and _ready(self.hass.states.get(target))
             ):
                 if "temperature" in changes and self._away[target].dial_from:
                     # Supersede the held dial edit. A request to change the
@@ -964,7 +973,7 @@ class RoomSync:
         if self.isolated(target) or self._paused() or not self._trusted(target):
             return None
         state = self.hass.states.get(target)
-        if not _available(state) or (self._resume_at.get(target) or now) > now:
+        if not _ready(state) or (self._resume_at.get(target) or now) > now:
             return None
         baseline = self._repairs.pop(target)
         current = _setpoint(state)
@@ -1049,10 +1058,14 @@ class RoomSync:
             origin, value = pending.pop(key)
             if self.isolated(target):
                 return
-            if not self._trusted(origin) or self.isolated(origin):
+            if (
+                not self._trusted(origin)
+                or self.isolated(origin)
+                or not _ready(self.hass.states.get(origin))
+            ):
                 continue
             state = self.hass.states.get(target)
-            if not self._trusted(target) or not _available(state):
+            if not self._trusted(target) or not _ready(state):
                 pending.clear()
                 return
             outstanding = self._outstanding(target, key)

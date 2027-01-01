@@ -2,9 +2,7 @@
 
 # Aqara E1 for Home Assistant
 
-**User guide · v0.5.14-beta.11** · [MIT license](../LICENSE)
-
-**[Testing v0.5.14-beta.11](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.14-beta.11).** Back up Home Assistant. Open **Aqara E1** in **Settings → Marketplace** on Core 2026.11 or later, or use **HACS → Aqara E1 → Redownload** on 2026.10.4–2026.10.x. Enable pre-releases and select **v0.5.14-beta.11**. If the version picker is unavailable, use the ZIP attached to the beta release. Restart Home Assistant and refresh the dashboard. The installation links below point to [stable v0.5.13](https://github.com/4hot/ha-aqara-e1/releases/tag/v0.5.13). To roll back, reinstall that version using the same method and restart. Restore the backup if needed.
+**User guide · v0.5.15-beta.1** · [MIT license](../LICENSE) · [Stable installation, v0.5.14](#installation)
 
 Control one or more [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee2mqtt.io/devices/SRTS-A01.html) devices through Zigbee2MQTT. Create one integration entry per room. Its thermostats share temperature sensors, window contacts and a weekly heating schedule. You can also link their target temperatures, heating modes or both. The setup wizard handles this without YAML or separate automations.
 
@@ -27,7 +25,7 @@ Control one or more [Aqara Radiator Thermostat E1 (SRTS-A01)](https://www.zigbee
 
 ## Installation
 
-See [Upgrades](#upgrades) for the steps to update. [Physical tests on t1, t2 and t3](physical-tests.md#english) cover v0.5.12. Tests for v0.5.14-beta.11 use simulated MQTT reports.
+See [Upgrades](#upgrades) for the steps to update. [Physical tests on t1, t2 and t3](physical-tests.md#english) cover v0.5.12. Tests for v0.5.14 use simulated MQTT reports.
 
 Use Home Assistant Core **2026.10.4 or later**. Set up MQTT and Zigbee2MQTT, pair each E1 and check that Home Assistant has discovered it. Enable these MQTT entities for each thermostat.
 
@@ -64,7 +62,7 @@ On Home Assistant 2026.10 starting at 2026.10.4, use HACS.
 
 ### Manual installation
 
-1. Download [`aqara-e1-0.5.13.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.13/aqara-e1-0.5.13.zip) from **Releases**. To build a specific version, check out its tag and run `python3 scripts/build.py` from the project root. The build extracts the Home Assistant icons from `assets` and writes the ZIP to `dist/`.
+1. Download [`aqara-e1-0.5.14.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.14/aqara-e1-0.5.14.zip) from **Releases**. To build a specific version, check out its tag and run `python3 scripts/build.py` from the project root. The build extracts the Home Assistant icons from `assets` and writes the ZIP to `dist/`.
 2. Extract the ZIP into your Home Assistant configuration directory. Check that the manifest is at `/config/custom_components/aqara_e1/manifest.json` if your configuration directory is `/config/`.
 3. Restart Home Assistant and [set up a room](#set-up-a-room).
 
@@ -114,7 +112,7 @@ Open **Settings → Devices & services → Aqara E1**, choose the gear beside th
 
 **Thermostats with the same name.** Suppose two E1s are both called Kitchen. The schedule shows their entity IDs, such as `climate.t2` and `climate.t3`, alongside the name. If one goes offline, the warning identifies which one needs attention. Distinct names stay short.
 
-**What the editor shows in v0.5.14-beta.11.**
+**What the editor shows in v0.5.14.**
 - **Adding an E1 while turning the room schedule off.** Select the valve, clear the room schedule checkbox and save once. With the default protection policy, the new E1 can keep its own program, even if its Schedule switch has yet to report. To leave the room schedule on, first confirm that the new E1’s built-in Schedule is off.
 - A contact restored from Home Assistant's saved state has no confirmed reading yet. Wait for a live report before relying on Open or Closed.
 - An assumed Off for the built-in **Schedule** does not confirm that the device has disabled it. Check the switch on each E1 and wait for its report before enabling the room schedule. If the built-in Schedule changes while you reload the editor, check the latest warning before saving. For existing valves, saving an active room schedule turns off a confirmed active built-in program. If its state is uncertain, wait for a live report.
@@ -128,7 +126,7 @@ The integration records temperature and window sensor identities in the Home Ass
 
 ## Protection and recovery
 
-![Per-thermostat rules and recovery controls in the room editor.](images/room-protection.png)
+![Room controls for recovery and calibration alerts, with individual settings for two thermostats.](images/room-protection.png)
 
 **Restore settings** is on by default. Select an E1 by name. **Apply these rules to all thermostats** copies the choices below. Each E1 keeps its own remembered values. For example, with **Remember** selected, one radiator can stay locked and another unlocked. Save the room to apply changes.
 
@@ -139,7 +137,15 @@ The integration records temperature and window sensor identities in the Home Ass
 | Valve detection | Remember | Always on, Always off or Do not control. A fixed rule disables this switch on the card. The valve alarm is a separate diagnostic. |
 | Temperature sensor | Automatic | Uses the room calculation and timed fallback. Always internal stops the external feed. Always external prevents automatic fallback if readings fail. Do not control leaves both sensor selection and temperature delivery to you. |
 | Built-in schedule | Automatic | Keeps the native program off while the room schedule runs. Always off also applies outside that period. Remember learns the switch while the room schedule is off. Do not control skips automatic repair of this switch. Check for competing schedules. |
-| Calibration | Ask before starting | Notify only leaves calibration to you. Indicator only shows the fault on the card without a calibration notification. Neither option offers a start button. |
+| Calibration | Ask before starting | **Notify only** leaves the status visible and hides the motor control. **Indicator only** also mutes calibration notifications for this E1. |
+
+**Flag calibration problems** is on by default for the room. When the E1 is online, the wrench uses that valve’s `binary_sensor.*_calibrated` report.
+
+- **Off** turns the wrench red immediately. Check the mounting and valve before running calibration.
+- **Unknown**, **unavailable** or an unconfirmed reading means the result is unknown. The wrench turns orange while waiting, then red after the recovery delay (30 seconds by default). Check MQTT and the diagnostic entity. A short gap during rediscovery needs no intervention.
+- **On** clears the calibration alert. An existing safety pause can continue until the valve settles. A disconnected thermostat remains gray. If the optional sensor was never enabled, the menu shows **No sensor**.
+
+Home Assistant displays a persistent notification for each affected E1 when **Notify on errors** and its individual notification policy allow it. Switching off calibration alerts keeps the status visible and leaves a confirmed uncalibrated E1 isolated with an orange wrench. It does not suppress setup or valve alarms.
 
 **Remember** stores a confirmed on/off value for that E1. A change requested through Home Assistant needs a matching report. Other changes must remain stable through the observation period. An unconfirmed setting or one already lost before first use cannot be restored. **Do not control** leaves that setting outside recovery. Turning **Restore settings** off for the room stops automatic repairs. The ordinary room temperature logic and fault monitoring continue.
 
@@ -215,13 +221,15 @@ The window icon follows the `window_open` attribute of the integration's **Venti
 
 ### Wrench menu
 
-![A is set to 21 °C. B shows a red wrench and the calibration prompt on the dial.](images/card-health.png)
+![The kitchen E1 is ready. The dining room E1 has a red wrench and needs calibration.](images/card-health.png)
 
 Tap the wrench to see the current reason. On dials under 200 pixels wide, the menu opens below the dial. Tap the wrench again, tap outside or press **Esc** to close. The menu updates as reports arrive.
 
 - **Valve** opens the linked `valve_alarm` entity when available. A red wrench can also mean incomplete calibration, setup mode, failed restoration or a missing input with **Always external** selected. An orange wrench means the E1 is waiting or restoring settings.
 - **Protection** opens this room’s rules for administrators.
-- **Calibrate** appears for administrators when the E1 needs calibration, **Ask before starting** is selected and the integration can verify the command. A linked valve alarm must report a live **off** both when the action is offered and when you confirm. A restored or assumed value is insufficient. Confirm the E1 is securely mounted before choosing **Start calibration**. The motor will move. A new fault can cancel the confirmation. Wait for a fresh result from the thermostat. Sending the request alone does not confirm success.
+- **Calibration** shows the result for this E1 and, for administrators, its linked button (for example `button.t2_calibrate`). The button stores the last press time and may read `unknown` before first use. Check the calibration sensor for the result.
+
+To start or repeat calibration, use **Ask before starting**. An administrator must confirm that this E1 is securely mounted on its radiator and choose **Start calibration**. The motor moves. The integration checks the button, the setup and calibration reports, and a clear valve alarm again before sending one request. A missing, stale or conflicting report can prevent the action. The button never operates another thermostat. Wait for fresh reports of `calibrated=on`, `setup=off` and `valve_alarm=off`. A command acknowledgement alone cannot confirm success.
 
 ### Choosing Away or Auto
 
@@ -332,6 +340,8 @@ The temperatures next to the thermostat names show their manual settings when th
 If an interval ends during a disconnect, allow five seconds for a fresh manual target. For example, with 22.5 °C before the interval and 21 °C during it, a new report of 24 °C takes priority. If the E1 still shows 21 °C, the integration restores 22.5 °C. A manual choice of exactly 21 °C looks identical to the scheduled target.
 
 ## Thermostat synchronization
+
+**Waiting for mode.** After MQTT discovery, Home Assistant can temporarily show `none` for the preset. The card displays an hourglass. Heating and the last target can still be visible. The affected thermostat does not mirror changes in either direction until a valid preset returns. The first complete report establishes the current state. The next confirmed edit can synchronize again. If the hourglass persists, check the E1 reports in Zigbee2MQTT before changing a preset. The schedule can pause during this gap.
 
 In **Room settings → Select thermostats**, two independent switches control which changes travel between radiators. Both work in either direction. The primary E1 identifies the room entry. Any E1 in the room can initiate a change.
 
@@ -530,11 +540,11 @@ If you leave the room disabled, check that each E1 uses `internal` or has anothe
 
 **Before upgrading.** Back up Home Assistant and check the switches on each E1. After updating, refresh the dashboard or reopen the app. Open the five sections of each room and check the reported settings. With external contacts, [Automatic](#protection-and-recovery) disables built-in Window detection in existing rooms too. Check which settings were learned before relying on recovery. Restore the backup if you need to roll back both configuration and software.
 
-**Installing v0.5.13.** Use the same installation method as before. If you have a beta installed, explicitly select the stable **v0.5.13** release. Keep your existing rooms.
+**Installing v0.5.14.** Use the same installation method as before. If you have a beta installed, explicitly select the stable **v0.5.14** release. Keep your existing rooms.
 
 - **Marketplace**. Open **Settings → Updates** and install the Aqara E1 update.
 - **HACS**. On earlier Home Assistant versions, install the update in HACS.
-- **Manual**. Extract [`aqara-e1-0.5.13.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.13/aqara-e1-0.5.13.zip) into your Home Assistant configuration directory, replacing the integration files.
+- **Manual**. Extract [`aqara-e1-0.5.14.zip`](https://github.com/4hot/ha-aqara-e1/releases/download/v0.5.14/aqara-e1-0.5.14.zip) into your Home Assistant configuration directory, replacing the integration files.
 
 Check that `custom_components/aqara_e1/` contains `away.py`, `removal.py`, `switch.py`, `frontend/card.js`, `frontend/editor.js` and all three language files under `translations/`. Restart Home Assistant and refresh the dashboard with **Ctrl+F5**.
 

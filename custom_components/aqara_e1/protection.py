@@ -5,6 +5,7 @@ from collections.abc import Mapping
 CONF_PROTECTION = "protection"
 _ROOM = {
     "enabled": True,
+    "calibration_alerts": True,
     "delay": 30,
     "retries": 3,
     "retry_delay": 10,

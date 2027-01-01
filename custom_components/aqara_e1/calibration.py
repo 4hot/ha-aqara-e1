@@ -13,6 +13,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 from .discovery import mqtt_sibling
+from .guard import calibration_state
 
 
 @callback
@@ -32,52 +33,51 @@ def _reported(hass: HomeAssistant, name: str | None) -> State | None:
     return state
 
 
-def _target(valve) -> tuple[str, str] | None:
-    """Re-resolve the button and bind confirmation to this device and incident."""
+def _revision(valve, item: er.RegistryEntry, button: str, reason: str) -> str | None:
+    """Bind the confirmation to this E1, button and set of live reports."""
     hass = valve.hass
     registry = er.async_get(hass)
-    item = registry.async_get(valve.windows.climate)
     if (
-        not item
-        or not valve.identity.matches()
-        or valve.recovery.policy["calibration"] != "prompt"
+        valve.recovery.policy["calibration"] != "prompt"
+        or valve.recovery.guard_settling
+        or reason not in ("ok", "setup", "uncalibrated")
+        or not (action := _reported(hass, button))
     ):
         return None
-    reason = valve.recovery.diagnostics()["reason"]
-    if reason not in ("setup", "uncalibrated"):
-        return None
-    key, expected = ("setup", "on") if reason == "setup" else ("calibrated", "off")
-    diagnostic = mqtt_sibling(registry, item, "binary_sensor", key)
-    state = _reported(hass, diagnostic)
-    if not state or state.state != expected:
-        return None
-    alarm = mqtt_sibling(registry, item, "binary_sensor", "valve_alarm")
-    if alarm and (not (report := _reported(hass, alarm)) or report.state != "off"):
-        return None
-    for feature in ("calibrate", "button_calibrate"):
-        button = mqtt_sibling(registry, item, "button", feature)
-        if not button or not (action := _reported(hass, button)):
-            continue
-        if action.state == "unavailable":
-            continue
+
+    # HA buttons report the previous press time, or unknown before the first
+    # press. Neither value tells us whether calibration completed.
+    if action.state != "unknown":
         try:
             pressed = dt_util.parse_datetime(action.state)
         except ValueError:
-            continue
+            return None
         if (
-            pressed
-            and pressed.tzinfo
-            and pressed + timedelta(seconds=30) > dt_util.utcnow()
+            not pressed
+            or not pressed.tzinfo
+            or pressed + timedelta(seconds=30) > dt_util.utcnow()
         ):
             return None
-        # A detached alarm or re-created button invalidates an open dialog.
-        alarm_id = registry.async_get(alarm).id if alarm else ""
-        identity = (
-            f"{item.id}:{item.unique_id}:{button}:{registry.async_get(button).id}:"
-            f"{action.state}:{alarm_id}:{key}:{state.last_changed.isoformat()}"
+
+    reports = {}
+    identity = [item.id, item.unique_id, button, registry.async_get(button).id]
+    for key in ("calibrated", "setup", "valve_alarm"):
+        name = mqtt_sibling(registry, item, "binary_sensor", key)
+        report = _reported(hass, name)
+        if not report or report.state not in ("on", "off"):
+            return None
+        reports[key] = report.state
+        identity.extend(
+            (registry.async_get(name).id, report.state, report.last_changed.isoformat())
         )
-        return button, sha256(identity.encode()).hexdigest()
-    return None
+    if reports["valve_alarm"] != "off":
+        return None
+    # A healthy E1 can be recalibrated by hand. Do not start a fresh cycle
+    # during recovery, or when setup contradicts the calibrated report.
+    if reports["calibrated"] == "on" and (reports["setup"] != "off" or reason != "ok"):
+        return None
+    identity.extend((action.state, action.last_changed.isoformat()))
+    return sha256(":".join(identity).encode()).hexdigest()
 
 
 def card_health(valve) -> dict[str, str]:
@@ -88,8 +88,16 @@ def card_health(valve) -> dict[str, str]:
         for field in ("child_lock", "valve_detection"):
             if valve.recovery.policy[field] in ("on", "off"):
                 result[f"{field}_policy"] = valve.recovery.policy[field]
-    if health["reason"] in ("setup", "uncalibrated") and (target := _target(valve)):
-        result["calibration_revision"] = target[1]
+    climate = valve.windows.climate
+    result["calibration_state"] = calibration_state(valve.hass, climate)
+    registry = er.async_get(valve.hass)
+    if (item := registry.async_get(climate)) and valve.identity.matches():
+        for feature in ("calibrate", "button_calibrate"):
+            if button := mqtt_sibling(registry, item, "button", feature):
+                result["calibration_button"] = button
+                if revision := _revision(valve, item, button, health["reason"]):
+                    result["calibration_revision"] = revision
+                break
     return result
 
 
@@ -115,8 +123,7 @@ async def _calibrate(hass, connection, msg) -> None:
         or entry.state is not ConfigEntryState.LOADED
         or not (room := entry.runtime_data).online()
         or not (valve := room.controllers.get(name))
-        or not (target := _target(valve))
-        or target[1] != msg["revision"]
+        or (target := card_health(valve)).get("calibration_revision") != msg["revision"]
     ):
         connection.send_error(
             msg["id"], "unavailable", "Check the valve and its status"
@@ -124,7 +131,7 @@ async def _calibrate(hass, connection, msg) -> None:
         return
     guard = room.sync.guard(name)
     guard.blocked()
-    if guard.fault == "valve_alarm" or (guard.until and dt_util.utcnow() < guard.until):
+    if guard.fault == "valve_alarm" or valve.recovery.guard_settling:
         connection.send_error(msg["id"], "busy", "Wait for the E1 to settle")
         return
     guard.hold()
@@ -133,7 +140,7 @@ async def _calibrate(hass, connection, msg) -> None:
             "button",
             "press",
             {},
-            target={"entity_id": target[0]},
+            target={"entity_id": target["calibration_button"]},
             blocking=True,
             context=connection.context(msg),
         )

@@ -28,6 +28,8 @@ from tests.test_mqtt import _discover_e1
         {"retry_delay": 4},
         {"retry_delay": 61},
         {"notify_error": 1},
+        {"calibration_alerts": "false"},
+        {"calibration_alerts": 0},
         {"notify_success": 0},
         {"members": ["t2"]},
         {"members": {"t1": {}}},
@@ -47,6 +49,7 @@ def test_old_room_and_independent_defaults():
     settings = protection_options({})
     assert settings == {
         "enabled": True,
+        "calibration_alerts": True,
         "delay": 30,
         "retries": 3,
         "retry_delay": 10,

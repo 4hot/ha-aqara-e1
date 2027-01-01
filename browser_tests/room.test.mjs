@@ -49,6 +49,7 @@ function snapshot(entry_id) {
       close_delay: 20,
       protection: {
         enabled: true,
+        calibration_alerts: true,
         delay: 30,
         retries: 3,
         retry_delay: 10,
@@ -226,6 +227,30 @@ test("edit all five sections and save one revision without leaving", async (t) =
   await go(3);
   assert.equal(await page.locator("#e1-rows>div").count(), 1);
 });
+
+for (const [language, label] of [
+  ["en", "Flag calibration problems"],
+  ["ru", "Считать отсутствие калибровки проблемой"],
+  ["uk", "Вважати відсутність калібрування проблемою"],
+]) {
+  test(language + " calibration alerts are independent of recovery and per-valve actions", async (t) => {
+    const page = await open(t, { language, width: 360, step: 4 });
+    const alerts = page.getByRole("switch", { name: new RegExp(label) });
+    assert.ok(await alerts.isChecked());
+    await alerts.uncheck();
+    await page.locator('.room-form [name="enabled"]').uncheck();
+    assert.ok(await alerts.isVisible());
+    assert.equal(await alerts.isChecked(), false);
+    assert.equal(await page.evaluate(() => calls.length), 1);
+    await page.locator("#e1-save").click();
+    const saved = await page.evaluate(() => calls[1].settings.protection);
+    assert.equal(saved.enabled, false);
+    assert.equal(saved.calibration_alerts, false);
+    assert.ok(saved.notify_error);
+    assert.equal(saved.members.uid0.calibration, "prompt");
+    assert.equal(saved.members.uid1.calibration, "prompt");
+  });
+}
 
 test("first setup requires devices, creates once, then edits the saved room", async (t) => {
   const page = await open(t, { entry: "new", width: 390 });

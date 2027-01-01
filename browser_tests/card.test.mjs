@@ -73,6 +73,7 @@ function states() {
   add(bindings.window_detection, "on");
   add(bindings.valve_detection, "on");
   add(bindings.calibrated, "on");
+  add("button.renamed_calibrate", "unknown");
   for (const id of [
     windowContact,
     bindings.window_open,
@@ -583,6 +584,7 @@ describe("Aqara E1 thermostat card", () => {
       manual: ".e1-preset-manual",
       away: ".e1-preset-away",
       auto: ".e1-preset-auto",
+      waiting: ".e1-preset-waiting",
       unknown: ".e1-unknown",
     };
     await page.locator(".e1-glass").click();
@@ -592,13 +594,13 @@ describe("Aqara E1 thermostat card", () => {
       ["heat", "manual", "manual", "Вручную"],
       ["heat", "away", "away", "Не дома"],
       ["heat", "auto", "auto", "Авто"],
-      ["heat", "none", "unknown", "Недоступно"],
+      ["heat", "none", "waiting", "Ожидание режима"],
       ["heat", null, "unknown", "Недоступно"],
       ["heat", "unknown", "unknown", "Недоступно"],
       ["unavailable", "auto", "unknown", "Недоступно"],
     ]) {
       await report(page, t2, mode, { preset_mode });
-      assert.equal(await preset.getAttribute("data-preset"), expected);
+      assert.equal(await preset.getAttribute("data-preset"), expected === "waiting" ? "unknown" : expected);
       for (const [name, selector] of Object.entries(glyphs)) {
         assert.equal(await preset.locator(selector).isVisible(), name === expected, selector);
       }
@@ -1164,6 +1166,135 @@ describe("Per-valve diagnostics and calibration", () => {
       card.hass = hass;
     }, { calendar, t2, health, reason, revision });
   }
+
+  const calibrationButton = "button.renamed_calibrate";
+  async function diagnostic(page, status, reason, revision, health = reason === "ok" ? "ok" : "attention") {
+    await page.evaluate(({ calendar, t2, status, calibrationButton }) => {
+      const member = hass.states[calendar].attributes.members[t2];
+      member.calibration_state = status;
+      member.calibration_button = calibrationButton;
+    }, { calendar, t2, status, calibrationButton });
+    await condition(page, health, reason, revision);
+  }
+
+  for (const [language, done, needed, waiting] of [
+    ["en", "Complete", "Required", "Waiting for mode"],
+    ["ru", "Выполнена", "Требуется", "Ожидание режима"],
+    ["uk", "Виконано", "Потрібне", "Очікування режиму"],
+  ]) {
+    test(language + " – calibration status updates in the compact menu without a button press", async (t) => {
+      const page = await openCard(t, { language, width: 240, touch: true });
+      await diagnostic(page, "on", "ok");
+      await icon(page, "fault").tap();
+      const item = action(page, "calibrate");
+      assert.equal(await item.locator("small").innerText(), done);
+      assert.ok((await item.getAttribute("aria-label")).includes(done));
+      assert.ok(await menu(page).evaluate((panel) => [...panel.querySelectorAll("button:not([hidden])")]
+        .every(button => button.offsetHeight >= 44 && button.scrollWidth <= button.clientWidth + 1)));
+      await diagnostic(page, "off", "uncalibrated");
+      assert.equal(await item.locator("small").innerText(), needed);
+      assert.equal(await hue(icon(page, "fault")), "red");
+      await item.tap();
+      assert.ok(await page.locator("dialog.e1-health").isVisible());
+      assert.equal(await page.locator(".e1-health [data-run]").count(), 0);
+      await page.keyboard.press("Escape");
+      assert.deepEqual(await calls(page), []);
+    });
+
+    test(language + " – MQTT none waits for a preset without selecting one", async (t) => {
+      const page = await openCard(t, { language });
+      await report(page, t2, "heat", { preset_mode: "none", preset_modes: ["none", "manual", "auto", "away"] });
+      const preset = icon(page, "preset");
+      assert.ok(await preset.locator(".e1-preset-waiting").isVisible());
+      assert.ok((await preset.getAttribute("aria-label")).includes(waiting));
+      await preset.click();
+      assert.equal(await presetMenu(page).locator("[aria-pressed=true], [data-option=none]").count(), 0);
+      await report(page, t2, "heat", { preset_mode: "manual" });
+      assert.ok(await preset.locator(".e1-preset-waiting").isHidden());
+      assert.equal(await option(page, "manual").getAttribute("aria-pressed"), "true");
+      assert.deepEqual(await calls(page), []);
+    });
+  }
+
+  for (const [status, health, reason, buttonState] of [
+    ["on", "ok", "ok", "unknown"],
+    ["off", "attention", "uncalibrated", "2026-01-01T10:00:00+00:00"],
+    ["off", "recovering", "uncalibrated", "unknown"],
+  ]) {
+    test(`Explicit calibration, reported ${status}, health ${health}, only uses the revision`, async (t) => {
+      const page = await openCard(t, { width: 320 });
+      await report(page, calibrationButton, buttonState);
+      await diagnostic(page, status, reason, "one", health);
+      assert.equal(await lit(page, "fault"), health === "attention");
+      await icon(page, "fault").click();
+      await action(page, "calibrate").click();
+      const dialog = page.locator("dialog.e1-health");
+      const message = await dialog.innerText();
+      assert.ok(message.includes(calibrationButton));
+      assert.ok(message.includes(status === "on" ? "Калибровка выполнена" : "Требуется калибровка"));
+      assert.ok(!message.includes(buttonState));
+      const run = dialog.locator("[data-run]");
+      assert.ok(await run.isDisabled());
+      await dialog.locator("input").check();
+      assert.deepEqual(await calls(page), []);
+      await run.click();
+      assert.ok(await run.isDisabled());
+      assert.match(await dialog.innerText(), /Дождитесь ответа/);
+      assert.deepEqual(await calls(page), [{
+        type: "aqara_e1/calibrate", entry_id: entryId, climate: t2, revision: "one", mounted: true,
+      }]);
+    });
+  }
+
+  for (const [status, label] of [["unknown", "Нет данных"], ["unavailable", "Недоступно"], ["missing", "Нет датчика"]]) {
+    test("Calibration stays blocked with a stale revision and sensor " + status, async (t) => {
+      const page = await openCard(t);
+      await report(page, calibrationButton, "unknown");
+      await diagnostic(page, status, "calibration_unknown", "stale");
+      await icon(page, "fault").click();
+      assert.match(await menu(page).innerText(), /Статус калибровки неизвестен/);
+      assert.equal(await action(page, "calibrate").locator("small").innerText(), label);
+      await action(page, "calibrate").click();
+      assert.equal(await page.locator(".e1-health input, .e1-health [data-run]").count(), 0);
+      assert.deepEqual(await calls(page), []);
+    });
+  }
+
+  test("Non-admins see calibration status without an actuator or confirmation", async (t) => {
+    const page = await openCard(t, { admin: false });
+    await report(page, calibrationButton, "unknown");
+    await diagnostic(page, "off", "uncalibrated", "one");
+    await icon(page, "fault").click();
+    await action(page, "calibrate").click();
+    const dialog = page.locator("dialog.e1-health");
+    assert.match(await dialog.innerText(), /Требуется калибровка/);
+    assert.ok(!(await dialog.innerText()).includes(calibrationButton));
+    assert.equal(await dialog.locator("input, [data-run]").count(), 0);
+    assert.deepEqual(await calls(page), []);
+  });
+
+  test("Unavailable actuator or a new diagnostic invalidates an open confirmation", async (t) => {
+    const page = await openCard(t);
+    await report(page, calibrationButton, "unknown");
+    await diagnostic(page, "on", "ok", "one");
+    const dialog = page.locator("dialog.e1-health");
+    const confirm = async () => {
+      await icon(page, "fault").click();
+      await action(page, "calibrate").click();
+      await dialog.locator("input").check();
+    };
+    await confirm();
+    await report(page, calibrationButton, "unavailable");
+    assert.ok(await dialog.isHidden());
+    await report(page, calibrationButton, "unknown");
+    await confirm();
+    await diagnostic(page, "off", "uncalibrated", "two");
+    assert.ok(await dialog.isHidden());
+    await confirm();
+    await report(page, bindings.valve_alarm, "on");
+    assert.ok(await dialog.isHidden());
+    assert.deepEqual(await calls(page), []);
+  });
 
   for (const [language, ready, required] of [
     ["en", "Ready", "Calibration required"],

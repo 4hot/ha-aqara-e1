@@ -237,6 +237,10 @@
       "title": "Check {climate}",
       "description": "Calibration is incomplete. Check the mounting before operating the motor."
     },
+    "recovery_calibration_unknown": {
+      "title": "Check the calibration status of {climate}",
+      "description": "The E1 hasn't reported its calibration status. Check the connection and the calibrated sensor. Wait for a fresh reading before using the motor."
+    },
     "recovery_valve_alarm": {
       "title": "Check {climate}",
       "description": "The E1 reported a valve alarm. Check the radiator valve and mounting before continuing."

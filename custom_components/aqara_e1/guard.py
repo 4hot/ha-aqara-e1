@@ -24,6 +24,22 @@ _SIGNALS = {
 }
 
 
+def calibration_state(hass: HomeAssistant, climate: str) -> str:
+    """Distinguish an optional, absent sensor from a lost calibration report."""
+    registry = er.async_get(hass)
+    name = mqtt_sibling(
+        registry, registry.async_get(climate), "binary_sensor", "calibrated"
+    )
+    if not name:
+        return "missing"
+    state = hass.states.get(name)
+    if not state or state.state == "unavailable":
+        return "unavailable"
+    if state.attributes.get("restored") or state.attributes.get("assumed_state"):
+        return "unknown"
+    return state.state if state.state in ("on", "off") else "unknown"
+
+
 def ready_for_handoff(hass: HomeAssistant, climate: str) -> bool:
     """Recheck optional E1 signals even after the room's guard has unloaded."""
     registry = er.async_get(hass)

@@ -26,7 +26,7 @@ from .const import (
     DOMAIN,
 )
 from .discovery import mqtt_sibling
-from .guard import ValveGuard
+from .guard import ValveGuard, calibration_state
 from .mqtt_status import mqtt_connected
 from .protection import member_policy, protection_options
 from .schedule import PendingSchedule, ValveSchedule, native_state
@@ -136,6 +136,8 @@ class ValveRecovery:
         self._guard: ValveGuard | None = None
         self._unsubscribe: Callable[[], None] | None = None
         self._controls: dict[str, str] = {}
+        self._calibration_sensor: str | None = None
+        self._calibration_due: datetime | None = None
         self._memory: dict[str, str] = {}
         self._edits: dict[str, tuple[str, datetime]] = {}
         self._requests: _Pending = {}
@@ -152,6 +154,13 @@ class ValveRecovery:
     @property
     def enabled(self) -> bool:
         return self._enabled
+
+    @property
+    def guard_settling(self) -> bool:
+        """Only expose the existing motor cooldown, without processing events."""
+        return bool(
+            self._guard and self._guard.until and dt_util.utcnow() < self._guard.until
+        )
 
     async def async_load(self) -> None:
         """A renamed member keeps its own settings. A replacement inherits none."""
@@ -218,9 +227,9 @@ class ValveRecovery:
 
     @callback
     def _registry_changed(self, event) -> None:
-        if event.data["entity_id"].startswith("switch.") and self._bind(
-            event.data.get("old_entity_id")
-        ):
+        if event.data["entity_id"].startswith(
+            ("switch.", "binary_sensor.")
+        ) and self._bind(event.data.get("old_entity_id")):
             self._wake()
 
     def _resolve(self) -> dict[str, str]:
@@ -234,8 +243,22 @@ class ValveRecovery:
 
     def _bind(self, renamed_from: str | None = None) -> bool:
         controls = self._resolve()
-        if controls == self._controls:
+        registry = self.feed.identity.registry
+        sensor = (
+            mqtt_sibling(
+                registry,
+                registry.async_get(self.climate),
+                "binary_sensor",
+                "calibrated",
+            )
+            if self._options["calibration_alerts"]
+            else None
+        )
+        if controls == self._controls and sensor == self._calibration_sensor:
             return False
+        if sensor != self._calibration_sensor:
+            self._calibration_due = None
+            self._calibration_sensor = sensor
         if self._unsubscribe:
             self._unsubscribe()
             self._unsubscribe = None
@@ -273,9 +296,12 @@ class ValveRecovery:
                 continue
             self._switch_reset(field, name)
         self._controls = controls
-        if controls:
+        watched = list(controls.values())
+        if sensor:
+            watched.append(sensor)
+        if watched:
             self._unsubscribe = async_track_state_change_event(
-                self.hass, list(controls.values()), self._reported
+                self.hass, watched, self._reported
             )
         return True
 
@@ -366,6 +392,13 @@ class ValveRecovery:
 
     @callback
     def _reported(self, event) -> None:
+        if event.data["entity_id"] == self._calibration_sensor:
+            # A missing report needs a timer but must not reset restoration
+            # attempts or manufacture a new motor fault.
+            if calibration_state(self.hass, self.climate) in ("on", "off"):
+                self._calibration_due = None
+            self._wake()
+            return
         old = event.data.get("old_state")
         new = event.data.get("new_state")
         if self._controls.get(FIELD) == event.data["entity_id"]:
@@ -439,6 +472,7 @@ class ValveRecovery:
                 ) and self._read(moved[CONF_CLIMATE]) in ("heat", "off"):
                     return
             self._available = available
+            self._calibration_due = None
             self.arm()
 
     @property
@@ -447,16 +481,39 @@ class ValveRecovery:
         deadlines.extend(self._retry_at.values())
         if self._due:
             deadlines.append(self._due)
+        if self._calibration_due and self._calibration_due > dt_util.utcnow():
+            deadlines.append(self._calibration_due)
         return min(deadlines, default=None)
+
+    def _problem(self) -> str | None:
+        """Muting calibration never clears the guard, an alarm or setup mode."""
+        fault = self._guard.fault if self._guard else None
+        if fault in ("valve_alarm", "setup"):
+            return fault
+        if not self._options["calibration_alerts"]:
+            return None
+        state = calibration_state(self.hass, self.climate)
+        if state == "off":
+            return "uncalibrated"
+        if state in ("unknown", "unavailable") and (
+            fault
+            or (self._calibration_due and dt_util.utcnow() >= self._calibration_due)
+        ):
+            return "calibration_unknown"
+        return None
 
     def diagnostics(self) -> dict[str, str]:
         """Do not perform I/O or process diagnostic events when rendering sensors."""
         if not self._live():
             return {"status": "unavailable", "reason": "offline"}
-        if self._guard and self._guard.fault:
-            return {"status": "attention", "reason": self._guard.fault}
+        if reason := self._problem():
+            return {"status": "attention", "reason": reason}
         if self._failed or self._external_unavailable():
             return {"status": "attention", "reason": "failed"}
+        if self._calibration_due:
+            return {"status": "recovering", "reason": "calibration_unknown"}
+        if self._guard and self._guard.fault == "uncalibrated":
+            return {"status": "recovering", "reason": "uncalibrated"}
         if self._due or self._retry_at or (self._guard and self._guard.active):
             return {"status": "recovering", "reason": "recovering"}
         return {"status": "ok", "reason": "ok"}
@@ -630,16 +687,17 @@ class ValveRecovery:
                 )
 
     async def _notify(self, reason: str | None) -> None:
+        original = reason
         if reason == "ok" and not self._options["notify_success"]:
             reason = None
         if reason and reason != "ok":
             if not self._options["notify_error"]:
                 reason = None
-            elif reason in ("uncalibrated", "setup"):
+            elif reason in ("uncalibrated", "setup", "calibration_unknown"):
                 policy = self.policy["calibration"]
                 if policy == "indicator":
                     reason = None
-                elif policy == "prompt":
+                elif policy == "prompt" and reason != "calibration_unknown":
                     reason = "prompt"
         if reason == self._notice:
             return
@@ -650,7 +708,10 @@ class ValveRecovery:
         texts = await async_get_translations(
             self.hass, self.hass.config.language, "issues", [DOMAIN]
         )
-        if not self._live():
+        # A live MQTT report may arrive while translations are being loaded.
+        if not self._live() or self._problem() != (
+            None if original in ("failed", "ok") else original
+        ):
             return
         self._notice = reason
         key = f"component.{DOMAIN}.issues.recovery_{reason}"
@@ -666,9 +727,27 @@ class ValveRecovery:
     async def async_update(self, now: datetime) -> bool:
         """Return whether the ordinary temperature feed can run on this tick."""
         self.feed.check_recipient()
+        self.availability_changed()
+        if (
+            self._available
+            and self._calibration_sensor
+            and calibration_state(self.hass, self.climate) in ("unknown", "unavailable")
+        ):
+            self._calibration_due = self._calibration_due or now + self._delay
+        else:
+            self._calibration_due = None
+        problem = self._problem() if self._available else None
+        if problem:
+            await self._notify(problem)
+        elif self._available and (
+            self._notice in ("calibration_unknown", "uncalibrated", "setup", "prompt")
+            or (not self._enabled and self._notice == "valve_alarm")
+        ):
+            # With automatic recovery off there is no final success step
+            # to dismiss a valve alert. Loss of connectivity is not a clear.
+            await self._notify(None)
         if not self._enabled:
             return True
-        self.availability_changed()
         if name := self._controls.get(FIELD):
             self.detector.observe(name)
         await self.detector.async_flush()
@@ -679,8 +758,6 @@ class ValveRecovery:
                 self.climate, "unknown"
             )
         if self._guard.blocked():
-            if self._guard.fault:
-                await self._notify(self._guard.fault)
             return False
         if not self._incident or self._requests:
             await self._learn(now)
@@ -726,11 +803,13 @@ class ValveRecovery:
         self._due = None
         if ready:
             await self._send(ready)
-        if self._failed or self._external_unavailable():
-            await self._notify("failed")
-        elif not outstanding and recovered and not self.feed.pending:
-            # Yielding to automatic fallback does not confirm the selector.
-            await self._notify("ok")
+        # Never replace a live warning with a successful settings recovery.
+        if not self._problem():
+            if self._failed or self._external_unavailable():
+                await self._notify("failed")
+            elif not outstanding and recovered and not self.feed.pending:
+                # Yielding to automatic fallback does not confirm the selector.
+                await self._notify("ok")
         if not outstanding and completed and self._live() and not self._guard.blocked():
             await self._learn(now)
         return "sensor" not in pending
